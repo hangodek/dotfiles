@@ -1,3 +1,2 @@
--- Personal autostart daemons and background services
--- Add any custom background applications here:
--- o.launch_on_start("my-daemon")
+-- Extra autostart processes.
+-- o.launch_on_start("my-service")

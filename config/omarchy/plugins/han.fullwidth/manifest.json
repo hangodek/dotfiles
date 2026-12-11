@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "han.fullwidth",
+  "name": "FullWidth",
+  "version": "1.0.0",
+  "author": "han",
+  "description": "Shows an active indicator in the bar when a window is maximized / full-width (Super+E)",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Full-Width Indicator",
+    "description": "Shows an indicator when the active window is maximized (Super+E)",
+    "category": "Window Management",
+    "allowMultiple": false,
+    "defaultSection": "centerBegin"
+  }
+}

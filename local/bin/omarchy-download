@@ -172,18 +172,19 @@ gum style \
 # 7. Post-Download Action
 echo "Select next action:"
 ACTION=$(gum choose \
-  "Open in Files (Nautilus)" \
+  "Open in Files (Folio)" \
   "Open Latest Download in Default App" \
   "Copy Downloads Path" \
   "Exit")
 
 case "$ACTION" in
   *"Open in Files"*)
-    # Fully detach Nautilus into its own process session so closing the terminal does not kill it
-    setsid -f nautilus "$DOWNLOAD_DIR" >/dev/null 2>&1 || (nohup nautilus "$DOWNLOAD_DIR" >/dev/null 2>&1 & disown)
-    sleep 0.1
-    # Focus the newly launched Nautilus window
-    hyprctl dispatch focuswindow "^(org\.gnome\.Nautilus|nautilus)$" >/dev/null 2>&1 || true
+    # Fully detach file manager into its own process session so closing the terminal does not kill it
+    if command -v folio >/dev/null 2>&1; then
+      setsid -f folio "$DOWNLOAD_DIR" >/dev/null 2>&1 || (nohup folio "$DOWNLOAD_DIR" >/dev/null 2>&1 & disown)
+    else
+      setsid -f xdg-open "$DOWNLOAD_DIR" >/dev/null 2>&1 || (nohup xdg-open "$DOWNLOAD_DIR" >/dev/null 2>&1 & disown)
+    fi
     exit 0
     ;;
   *"Open Latest"*)

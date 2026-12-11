@@ -21,24 +21,22 @@
    - Always edit files inside `~/dotfiles/` (e.g. `~/dotfiles/config/hypr/input.lua`), NOT `~/.config/...` directly and NEVER `.bak.*` files.
    - User configs in `~/.config/` and `~/.local/bin/` are symlinks managed by `bootstrap.sh`.
 
-4. **SYSTEM MODIFICATIONS MUST BE SCRIPTED IN DOTFILES**:
-   - If a fix modifies system files (like `/usr/share/omarchy/` or `/etc/`), **DO NOT** just run one-off `sudo` commands.
-   - You **MUST** codify the fix as a reproducible script in `~/dotfiles/scripts/` (e.g. `scripts/patch-smooth-menu.sh`) and hook it into `~/dotfiles/bootstrap.sh`.
+4. **KEEP SYSTEM PACKAGES CLEAN**:
+   - **DO NOT** modify `/usr/share/omarchy/` or replace Omarchy 4.6's stock `linux-omarchy` kernel / PipeWire / `power-profiles-daemon`.
+   - Keep all customizations cleanly inside `~/dotfiles/` (`~/.config/` and `~/.local/bin/`).
 
 5. **VERIFY & RELOAD LIVE**:
-   - Always reload the relevant component after changing configs:
-     - Hyprland: `hyprctl reload`
-     - Omarchy Shell / Top Bar / Menus: `omarchy-restart-shell`
-     - Sysctl: `sudo sysctl --system`
+   - Always reload and validate the relevant component after changing configs:
+     - Hyprland: `hyprctl reload && hyprctl configerrors`
+     - Omarchy Shell / Menus: `omarchy restart shell`
 
 6. **SAFE TESTING & ZERO LIVE SESSION DISRUPTION (STRICT)**:
    - **NEVER** run arbitrary `kill`, `hyprctl dispatch focuswindow`, or window manipulations targeting the active user workspace or the agent's own terminal (`agy`).
    - Do not risk closing or hijacking the user's active windows or killing the running agent process during tests.
-   - Verify script logic using unit checks, headless execution, or dedicated sandbox environments.
 
 7. **ALWAYS UPDATE README.MD BEFORE COMMIT & PUSH (STRICT)**:
    - Before executing any `git commit` and `git push`, you **MUST** audit and update [`README.md`](file:///home/han/dotfiles/README.md).
-   - Keep the feature list, custom keybinding table, repository structure tree, and setup scripts in exact synchronization with the changes being committed.
+   - Keep the feature list, repository structure tree, and setup scripts in exact synchronization with the changes being committed.
 
 ---
 
@@ -46,29 +44,31 @@
 
 ```
 ~/dotfiles/
-├── bootstrap.sh                 # Master restore script for configs, links, and patches
+├── bootstrap.sh                 # Master restore script for user-space symlinks
 ├── AGENTS.md                    # Instructions and rules for AI agents (this file)
-├── README.md                    # Human-readable documentation and hardware details
-├── scripts/
-│   ├── setup-cachyos.sh         # CachyOS kernel, headers, sysctl, and rtkit installer
-│   ├── setup-ryzenadj.sh        # AMD Ryzen Mobile 25W-30W battery boost unlocker
-│   └── patch-smooth-menu.sh     # Spotlight zoom & fade animation patch for Super+Space
+├── README.md                    # Human-readable documentation
+├── tests/
+│   ├── run-all-tests.sh         # Verification runner
+│   └── benchmark_suite.py       # Symlink and Hyprland config validator
 ├── config/
 │   ├── hypr/
-│   │   ├── input.lua            # Keyboard layout, mouse/trackpad speed, gestures
-│   │   ├── bindings.lua         # Personal keybindings (scratchpads, navigation, apps)
-│   │   ├── looknfeel.lua        # Window borders, gaps, animations, decoration
-│   │   ├── monitors.lua         # Display scaling, resolution, refresh rate
-│   │   └── autostart.lua        # Personal background daemons and startup apps
+│   │   ├── hyprland.lua         # Main entrypoint (disables preinstalled webapp bindings)
+│   │   ├── input.lua            # Pointer/touchpad tuning (preserves jp layout & 4.6 gestures)
+│   │   ├── bindings.lua         # Super+E maximize and step-resize bindings
+│   │   ├── looknfeel.lua        # Bezier curves, workspace/window animations, borders
+│   │   ├── monitors.lua         # Stock 4.6 monitor panel delegation
+│   │   └── autostart.lua        # Personal startup apps
 │   ├── omarchy/
-│   │   ├── shell.json           # Top bar layout, transparency, and widget placement
-│   │   └── extensions/
-│   │       └── omarchy-menu.jsonc # App launcher menu customizations
+│   │   ├── shell.json           # Omarchy 4.6 shell/bar/dock configuration
+│   │   ├── extensions/
+│   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
+│   │   └── plugins/
+│   │       └── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
+│   ├── foot/
+│   │   └── foot.ini             # Stock JetBrainsMono font with resize-delay-ms=20
 │   ├── bash/
 │   │   └── aliases.sh           # Shell aliases (agyd, oc, oca)
-│   ├── fontconfig/
-│   │   └── fonts.conf           # System font fallback overrides
-│   ├── starship.toml            # Fast cross-shell prompt configuration
+│   ├── starship.toml            # Cross-shell prompt configuration
 │   └── git/
 │       └── config               # Git user identity and aliases
 └── local/
@@ -76,102 +76,14 @@
         ├── agyd                 # Auto-permission wrapper for Antigravity CLI
         ├── oc                   # OpenCode CLI runner
         ├── oca                  # OpenCode CLI runner with auto-approve permissions
-        ├── omarchy-agent        # Default agent dispatcher
-        ├── omarchy-default-agent# Agent switcher
-        ├── omarchy-default-kernel# Default boot kernel switcher and Limine configurator
-        ├── nav-window           # Compiled C 2D spatial window tile navigator
-        ├── ryzenadj-daemon      # Continuous 3s daemon locking 25W-30W APU power
-        └── powerprofilesctl     # Native DBus wrapper for 1-click power profiles
+        └── omarchy-download     # Turbo downloader (aria2c + yt-dlp)
 ```
 
 ---
 
-## 3. Core Subsystems
-
-### A. 2D Spatial Window Navigation (`nav-window`)
-- **Concept**: Sub-millisecond compiled C helper for direct window tile navigation in Hyprland dwindle layout.
-- **Behavior**:
-  - `Super + Left` / `Super + Right` / `Super + Up` / `Super + Down`: Focus adjacent window tiles via direct Hyprland UNIX socket IPC without shell overhead.
-  - `Super + Shift + Left/Right/Up/Down`: Swap window position in the layout tree.
-- **Engine**: `~/dotfiles/local/bin/nav-window.c`.
-
----
-
-### B. Performance & Low-Latency Network Stack
-- **BORE CPU Scheduler**: Burst-Oriented Response Enhancer guarantees that interactive UI threads and audio streams preempt background compiling without micro-stutter.
-- **TCP BBRv3 + CAKE Queueing**:
-  - Module loaded via `/etc/modules-load.d/bbr.conf` (`tcp_bbr`).
-  - Configured in `/etc/sysctl.d/99-bbr.conf`:
-    ```ini
-    net.core.default_qdisc = cake
-    net.ipv4.tcp_congestion_control = bbr
-    net.ipv4.tcp_fastopen = 3
-    ```
-- **ZRAM Optimizations**:
-  - `vm.swappiness = 150` (ZRAM compression is faster than disk paging).
-  - `vm.page-cluster = 0` (Single-page swap-in for immediate response).
-- **Anti-Stutter Disk Writeback**:
-  - `vm.dirty_bytes = 268435456` (256MB cap).
-  - `vm.dirty_background_bytes = 67108864` (64MB).
-- **Daemons**:
-  - `ananicy-cpp`: Applies nice priorities to Hyprland, audio, and active games.
-  - `rtkit-daemon`: Grants Real-Time Priority 99 to PipeWire audio threads.
-
----
-
-### C. Keyboard Layout
-- **Configuration File**: `~/dotfiles/config/hypr/input.lua`.
-- **Settings**:
-  - `kb_layout = "us"`
-  - `kb_variant = ""` (Empty: never use dead keys).
-  - `kb_options = "compose:caps,shift:both_capslock_cancel"`
-
----
-
-### D. Shell UI & Spotlight Menu Animations (`Super + Space`)
-- **Engine**: `omarchy-shell` / `quickshell`.
-- **Patch Script**: `~/dotfiles/scripts/patch-smooth-menu.sh`.
-- **Behavior**:
-  - When `Super + Space` is pressed, the menu card smoothly zooms (`scale: 0.96 -> 1.00`) and fades (`opacity: 0.0 -> 1.0`) in 150 ms with `Easing.OutCubic`.
-  - Closing fades and shrinks smoothly with immediate keyboard release.
-  - Reload with `omarchy restart shell`.
-
----
-
-## 4. Common Maintenance Commands
+## 3. Clean Install & Restore Procedure
 
 ```bash
-# Validate and reload Hyprland after editing config/hypr/
-hyprctl reload
-
-# Restart Omarchy UI Shell after patching QML files
-omarchy restart shell
-
-# Check active TCP congestion control and queueing
-sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
-
-# Check active kernel and scheduler
-uname -r
-
-# Check running daemons
-systemctl is-active ananicy-cpp rtkit-daemon
-
-# Check Git status without modifying history
-git -C ~/dotfiles status
-```
-
----
-
-## 5. Clean Install & Restore Procedure
-
-On a fresh Arch Linux / Omarchy install:
-
-```bash
-git clone git@github.com:hangodek/dotfiles.git ~/dotfiles
-
-# Clean standard restore (links configs, compiles native C helpers, applies menu patch)
+git clone https://github.com/hangodek/dotfiles.git ~/dotfiles
 bash ~/dotfiles/bootstrap.sh
-
-# Complete restore + CachyOS x86-64-v3 Kernel & Performance Suite
-bash ~/dotfiles/bootstrap.sh --cachyos
 ```
