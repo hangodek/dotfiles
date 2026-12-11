@@ -40,9 +40,6 @@ hl.config({
     dim_inactive = true,
     dim_strength = 0.1,
   },
-  dwindle = {
-    special_scale_factor = 0.85,
-  },
   misc = {
     animate_manual_resizes = false,
     enable_swallow = false,
@@ -52,6 +49,12 @@ hl.config({
     no_warps = true,
     inactive_timeout = 5,
   },
+})
+
+-- Inset scratchpad overlay (replaces deprecated dwindle.special_scale_factor)
+hl.workspace_rule({
+  workspace = "special:scratchpad",
+  gaps_out = 50,
 })
 
 -- Smart floating & centering for extra system utilities
