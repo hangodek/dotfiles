@@ -3,6 +3,9 @@
 
 hl.config({
   input = {
+    -- Keep NumLock off at startup on laptops without a dedicated numpad.
+    numlock_by_default = false,
+
     -- Responsive pointer/trackpad tracking on HiDPI displays.
     sensitivity = 0.60,
     accel_profile = "adaptive",
