@@ -21,3 +21,10 @@ hl.config({
     },
   },
 })
+
+-- Use linear (flat) pointer response for the external USB mouse while keeping
+-- adaptive acceleration on the laptop touchpad.
+hl.device({
+  name = "yjx-chip-usb-receiver-mouse",
+  accel_profile = "flat",
+})

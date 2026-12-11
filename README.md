@@ -14,11 +14,11 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**. Keeps sy
 - **Window Focus & Tiling**: Uses Hyprland's native bindings (`Super + Arrows` focus, `Super + Shift + Arrows` swap, `Super + T` float, `Super + S` scratchpad).
 
 ### Personal Overrides & Tools
-- **Smooth Pointer & Touchpad (`config/hypr/input.lua`)**: `sensitivity = 0.35`, `accel_profile = "adaptive"`, `natural_scroll = true`, `clickfinger_behavior = true`, `tap_button_map = "lrm"`, `tap_to_click = true`, `tap_and_drag = true`, `disable_while_typing = false`, `drag_3fg = 0`.
+- **Smooth Pointer & Touchpad (`config/hypr/input.lua`)**: `sensitivity = 0.35`, `accel_profile = "adaptive"` for touchpad, `accel_profile = "flat"` for external USB mouse, `natural_scroll = true`, `clickfinger_behavior = true`, `tap_button_map = "lrm"`, `tap_to_click = true`, `tap_and_drag = true`, `disable_while_typing = false`, `drag_3fg = 0`.
 - **Look & Feel (`config/hypr/looknfeel.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, and `cursor.no_warps = true`.
 - **Full-Width Indicator Plugin (`config/omarchy/plugins/han.fullwidth/`)**: Native Quickshell `BarWidget` plugin shown in `centerBegin` whenever a window is maximized/full-width (`Super + E`), clickable to toggle.
 - **Keybindings (`config/hypr/bindings.lua` & `hyprland.lua`)**: Disables preinstalled webapp bindings (`omarchy_preinstalled_bindings = false`), binds `Super + E` for Maximize / Full Width, and tunes `Super + - / =` step resize (`±135` / `±90`).
-- **Foot Terminal (`config/foot/foot.ini`)**: Stock `JetBrainsMono Nerd Font:size=9` with `resize-delay-ms=20` for fast tiling redraws.
+- **Foot Terminal (`config/foot/foot.ini`)**: Stock `JetBrainsMono Nerd Font:size=15` (calibrated for 2K display) with `resize-delay-ms=20` for fast tiling redraws.
 - **CLI Utilities (`local/bin/` & `config/bash/aliases.sh`)**: `omarchy-download` (`aria2c` + `yt-dlp` turbo downloader with Omarchy menu entry), `agyd`, `oc`, `oca`, Starship prompt, and Git identity/settings.
 
 ---
@@ -61,7 +61,7 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**. Keeps sy
 │   │           ├── BarWidget.qml
 │   │           └── i18n/en.json
 │   ├── foot/
-│   │   └── foot.ini                     # Stock JetBrainsMono font with resize-delay-ms=20
+│   │   └── foot.ini                     # Stock JetBrainsMono font (size 15) with resize-delay-ms=20
 │   ├── bash/
 │   │   └── aliases.sh                   # Shell aliases (agyd, oc, oca)
 │   ├── starship.toml                    # Cross-shell prompt configuration
