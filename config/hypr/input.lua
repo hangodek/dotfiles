@@ -4,7 +4,7 @@
 hl.config({
   input = {
     -- Responsive pointer/trackpad tracking on HiDPI displays.
-    sensitivity = 0.35,
+    sensitivity = 0.60,
     accel_profile = "adaptive",
 
     touchpad = {
