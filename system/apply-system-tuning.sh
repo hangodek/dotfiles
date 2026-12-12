@@ -15,6 +15,7 @@ install -Dm644 "$SCRIPT_DIR/etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf" 
 install -Dm644 "$SCRIPT_DIR/etc/limine-entry-tool.d/zz-cachyos-boot-order.conf" /etc/limine-entry-tool.d/zz-cachyos-boot-order.conf
 install -Dm644 "$SCRIPT_DIR/etc/mkinitcpio.conf.d/99-xe-module.conf" /etc/mkinitcpio.conf.d/99-xe-module.conf
 install -Dm644 "$SCRIPT_DIR/etc/modprobe.d/99-bbr3.conf" /etc/modprobe.d/99-bbr3.conf
+install -Dm644 "$SCRIPT_DIR/etc/sysctl.d/99-zz-bbr3.conf" /etc/sysctl.d/99-zz-bbr3.conf
 install -Dm644 "$SCRIPT_DIR/etc/udev/rules.d/99-ac-performance.rules" /etc/udev/rules.d/99-ac-performance.rules
 install -Dm755 "$SCRIPT_DIR/usr/local/bin/han-power-tuning" /usr/local/bin/han-power-tuning
 

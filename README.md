@@ -17,14 +17,14 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an 
 - **Look & Feel (`config/hypr/looknfeel.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, `cursor.no_warps = true`, and `special:scratchpad` workspace rule.
 - **Full-Width Indicator Plugin (`config/omarchy/plugins/han.fullwidth/`)**: Native Quickshell `BarWidget` plugin shown in `centerBegin` whenever a window is maximized/full-width (`Super + E`), clickable to toggle.
 - **Keybindings (`config/hypr/bindings.lua` & `hyprland.lua`)**: Disables preinstalled webapp bindings (`omarchy_preinstalled_bindings = false`), binds `Super + E` for Maximize / Full Width, and tunes `Super + - / =` step resize (`±135` / `±90`).
-- **Google Chrome GPU Flags (`config/chrome/chrome-flags.conf`)**: Enables Wayland Ozone, `--enable-gpu-rasterization`, `--enable-zero-copy`, `--ignore-gpu-blocklist`, `--enable-unsafe-webgpu`, and VA-API zero-copy decode/encode (`AcceleratedVideoDecodeLinuxGL`, `AcceleratedVideoDecodeLinuxZeroCopyGL`, `AcceleratedVideoEncoder`).
+- **Google Chrome GPU Flags (`config/chrome/chrome-flags.conf`)**: Enables Wayland Ozone, `--enable-gpu-rasterization`, `--enable-zero-copy`, `--ignore-gpu-blocklist`, and VA-API zero-copy decode/encode (`AcceleratedVideoDecodeLinuxGL`, `AcceleratedVideoDecodeLinuxZeroCopyGL`, `AcceleratedVideoEncoder`).
 - **Foot Terminal (`config/foot/foot.ini`)**: Stock `JetBrainsMono Nerd Font:size=15` (calibrated for 2K display) with `resize-delay-ms=20` for fast tiling redraws.
 - **CLI Utilities (`local/bin/` & `config/bash/aliases.sh`)**: `omarchy-download` (`aria2c` + `yt-dlp` turbo downloader with Omarchy menu entry), `agyd`, `oc`, `oca`, Starship prompt, and Git identity/settings.
 
 ### Optional System-Level Performance Tuning (`system/`)
 Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept separate from `bootstrap.sh` so user-space restore needs no root):
 - **Kernel & GPU (`limine-entry-tool.d/`, `mkinitcpio.conf.d/`)**: Prioritizes `linux-cachyos-bore-lto` (`x86-64-v4`, Clang ThinLTO, BORE, 1000Hz) alongside `linux-omarchy` fallback, loads `xe` DRM driver in initramfs for Tiger Lake Iris Xe (`i915.force_probe=!9a49 xe.force_probe=9a49 xe.enable_psr=0`), and applies `mitigations=off audit=0 nowatchdog`.
-- **Storage & Network (`apply-system-tuning.sh`, `modprobe.d/99-bbr3.conf`)**: Adds `no-write-workqueue` alongside `no-read-workqueue` for LUKS NVMe encryption, and routes `tcp_bbr` through `tcp_bbr3` (BBRv3) on CachyOS kernels with automatic fallback to `tcp_bbr` on `linux-omarchy`.
+- **Storage & Network (`apply-system-tuning.sh`, `modprobe.d/99-bbr3.conf`, `sysctl.d/99-zz-bbr3.conf`)**: Adds `no-write-workqueue` alongside `no-read-workqueue` for LUKS NVMe encryption, loads `tcp_bbr3` via modprobe with fallback to `tcp_bbr`, and selects `net.ipv4.tcp_congestion_control = bbr3` on CachyOS kernels while keeping `bbr` on `linux-omarchy`.
 - **AC vs Battery Udev Tuning (`udev/rules.d/99-ac-performance.rules`, `han-power-tuning`)**: Switches automatically on charger plug/unplug between max AC performance (`scaling_governor=performance`, NVMe `scheduler=none`, `iostats=0`, `pm_qos=0`, `pcie_aspm=performance`) and Omarchy battery defaults (`powersave`, `kyber`, `iostats=1`, `pm_qos=15000`, `pcie_aspm=default`).
 - **Process Prioritization (`ananicy-cpp` + `cachyos-ananicy-rules`)**: Enabled automatically when installed to prioritize foreground compositor/browser/audio workloads over background tasks.
 
@@ -68,7 +68,7 @@ Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept se
 │   │           ├── BarWidget.qml
 │   │           └── i18n/en.json
 │   ├── chrome/
-│   │   └── chrome-flags.conf                       # Wayland, GPU rasterization, zero-copy, WebGPU, VA-API flags
+│   │   └── chrome-flags.conf                       # Wayland, GPU rasterization, zero-copy, VA-API flags
 │   ├── foot/
 │   │   └── foot.ini                                # Stock JetBrainsMono font (size 15) with resize-delay-ms=20
 │   ├── bash/
@@ -92,6 +92,8 @@ Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept se
     │   │   └── 99-xe-module.conf                   # Include xe module in early initramfs/UKI
     │   ├── modprobe.d/
     │   │   └── 99-bbr3.conf                        # Load tcp_bbr3 when available, fallback to tcp_bbr
+    │   ├── sysctl.d/
+    │   │   └── 99-zz-bbr3.conf                     # Set net.ipv4.tcp_congestion_control = bbr3
     │   └── udev/rules.d/
     │       └── 99-ac-performance.rules             # Trigger AC/battery hardware tuning on Mains/NVMe events
     └── usr/local/bin/
