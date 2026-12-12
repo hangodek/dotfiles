@@ -21,6 +21,7 @@ Item {
   property string cityName: ""
   property int preRemainingSec: 0
   property int unlockRemainingSec: 0
+  property double currentTimeMs: Date.now()
   property var hadith: ({})
   property var strings: null
   property string fontFamily: Style.font.family
@@ -45,7 +46,8 @@ Item {
   readonly property string heroTimeText: {
     if (!overlayRoot.adzanArrived) return "-" + MathLib.formatMmSs(overlayRoot.preRemainingSec)
     if (!overlayRoot.canConfirm && overlayRoot.unlockRemainingSec > 0) return MathLib.formatMmSs(overlayRoot.unlockRemainingSec)
-    return Qt.locale(Commons.I18n.formatLocale).toString(new Date(), "HH:mm")
+    var ts = overlayRoot.currentTimeMs > 0 ? overlayRoot.currentTimeMs : Date.now()
+    return Qt.locale(Commons.I18n.formatLocale).toString(new Date(ts), "HH:mm")
   }
 
   readonly property string statusLine: {
@@ -91,8 +93,18 @@ Item {
       }
 
       FocusScope {
+        id: focusScope
         anchors.fill: parent
         focus: true
+
+        onVisibleChanged: if (visible) Qt.callLater(function () { focusScope.forceActiveFocus() })
+
+        Connections {
+          target: Quickshell
+          function onScreensChanged() {
+            if (win.visible) Qt.callLater(function () { focusScope.forceActiveFocus() })
+          }
+        }
 
         // Absorb keyboard presses so accidental shortcuts or typing stay locked out,
         // keeping explicit mouse confirmation as the intentional gesture.

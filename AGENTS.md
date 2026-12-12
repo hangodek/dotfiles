@@ -67,7 +67,11 @@
 │   │       ├── han.agy-accounts/ # Antigravity (agy) account switcher & auto-resume plugin
 │   │       ├── han.break/       # Two-tier eye/long break overlay with Wayland IdleMonitor reset
 │   │       ├── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
+│   │       ├── han.spotify/     # Seamless Chrome Spotify Web controller with library, search, seek, and queue
 │   │       └── han.system-monitor/ # x86/Intel xe system monitor dashboard & bar widget
+│   ├── chrome/
+│   │   ├── chrome-flags.conf    # Wayland GPU flags & spotify-bridge extension loader
+│   │   └── spotify-bridge/      # MV3 Chrome extension scoped to open.spotify.com
 │   ├── easyeffects/
 │   │   ├── autoload/output/     # Speaker-only autoload mapping
 │   │   └── output/              # Panasonic CF-FV1 MaxxAudio and Neutral fallback presets
@@ -83,6 +87,7 @@
 └── local/
     └── bin/
         ├── agyd                 # Auto-permission wrapper for Antigravity CLI
+        ├── han-spotify-bridge-host # Chrome Native Messaging host & Unix RPC socket bridge
         ├── oc                   # OpenCode CLI runner
         ├── oca                  # OpenCode CLI runner with auto-approve permissions
         └── omarchy-download     # Turbo downloader (aria2c + yt-dlp)

@@ -174,6 +174,22 @@ assert.equal(afterDone.locked, false);
 const staleBoot = ctx.evaluateLockState(dhuhr.epochMs + 30 * 60000, dhuhrAnnotated, null, {}, lockOpts);
 assert.equal(staleBoot.locked, false);
 
+// Stale active lock past 90m (e.g. lid closed at Dhuhr, reopened hours later) auto-expires cleanly
+const staleWake = ctx.evaluateLockState(dhuhr.epochMs + 95 * 60000, dhuhrAnnotated, atPre.activeLock, {}, lockOpts);
+assert.equal(staleWake.locked, false);
+assert.equal(staleWake.expiredKey, `${stMid.dateKey}:dhuhr`);
+
+// Active lock superseded by a subsequent prayer window expires old lock and enters new prayer
+const asr = stMid.entries.find((e) => e.id === "asr");
+const dhuhrAndAsr = [
+  { ...dhuhr, dateKey: stMid.dateKey },
+  { ...asr, dateKey: stMid.dateKey }
+];
+const superseded = ctx.evaluateLockState(asr.epochMs - 120000, dhuhrAndAsr, atPre.activeLock, {}, lockOpts);
+assert.equal(superseded.locked, true);
+assert.equal(superseded.expiredKey, `${stMid.dateKey}:dhuhr`);
+assert.equal(superseded.activeLock.id, "asr");
+
 // Test lock helper unlocks in 5s and dismisses cleanly
 const tLock = ctx.makeTestLock(1000000, "dhuhr", "12:21");
 const tEarly = ctx.evaluateLockState(1001000, [], tLock, {}, lockOpts);
@@ -196,5 +212,10 @@ for (const qmlFile of ["BarWidget.qml", "LockOverlay.qml"]) {
 const lockQml = fs.readFileSync(path.join(pluginDir, "LockOverlay.qml"), "utf8");
 assert.ok(lockQml.includes("confirmCompleted()"));
 assert.ok(lockQml.includes("emergencyDismissed()"));
+assert.ok(lockQml.includes("forceActiveFocus"));
+assert.ok(lockQml.includes("currentTimeMs"));
+const barQml = fs.readFileSync(path.join(pluginDir, "BarWidget.qml"), "utf8");
+assert.ok(barQml.includes("PrepareForSleep"));
+assert.ok(barQml.includes("LidClosed"));
 
 console.log("ALL PRAYER MATH TESTS PASSED");

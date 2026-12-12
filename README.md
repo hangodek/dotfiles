@@ -14,16 +14,17 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an 
 
 ### User-Space Overrides & Tools
 - **Smooth Pointer & Touchpad (`config/hypr/input.lua`)**: `numlock_by_default = false`, `sensitivity = 0.60`, `accel_profile = "adaptive"` for touchpad, `accel_profile = "flat"` for external USB mouse, `natural_scroll = true`, `clickfinger_behavior = true`, `tap_button_map = "lrm"`, `tap_to_click = true`, `tap_and_drag = true`, `disable_while_typing = false`, `drag_3fg = 0`.
-- **Look & Feel (`config/hypr/looknfeel.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, `cursor.no_warps = true`, `special:scratchpad` workspace rule, and Hyprland compositor blur layer rules (`han-adzan-overlay`, `han-break-overlay`).
+- **Look & Feel (`config/hypr/looknfeel.lua` & `hyprland.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, `cursor.no_warps = true`, `special:scratchpad` and `special:spotify` silent floating workspace rules, and Hyprland compositor blur layer rules (`han-adzan-overlay`, `han-break-overlay`).
+- **Spotify Web Controller Plugin (`config/omarchy/plugins/han.spotify/`)**: Native Quickshell `BarWidget` + `KeyboardPanel` in `centerBegin` paired with a scoped MV3 Chrome extension (`config/chrome/spotify-bridge/` with `MAIN`-world `page_hook.js` GraphQL + React Fiber TrackList two-stage paged extraction and direct `playerAPI` playback/queue dispatch) and Native Messaging Unix socket host (`local/bin/han-spotify-bridge-host`). Keeps `open.spotify.com` (with your Chrome session & uBlock Origin Lite) tucked cleanly in `special:spotify`, offers bar marquee status, DOM/MPRIS seek bar, Chrome PipeWire stream volume slider, Like/Shuffle/Repeat controls, clean cached `Liked Songs` + sidebar playlists Library (lazy thumbnail loading up to 300 tracks), near-instant track playback directly within the active playlist context, deterministic Search (`topResultsV2` + `tracksV2`, including Top Result cards) & instant Queue readout, `Show web` / `Hide web` active-workspace window toggling (with native minimize support), and kinetic `SmoothWheel.qml` inertia scrolling shared across scrollable `han.*` plugin popups.
 - **Full-Width Indicator Plugin (`config/omarchy/plugins/han.fullwidth/`)**: Native Quickshell `BarWidget` plugin shown in `centerBegin` via Wayland `Hyprland.activeToplevel` IPC (zero subprocess forks) whenever a window is maximized/full-width (`Super + E`), clickable to toggle.
-- **Prayer Times & Pre-Adzan Lock Plugin (`config/omarchy/plugins/han.adzan/`)**: Low-overhead offline astronomical prayer schedule and live bar countdown (`Kemenag RI`, `MUIS`, `MWL`, `Umm al-Qura`, `Egyptian`, `ISNA`) in `centerEnd` with auto city detection (`geo.omarchy.org` + Open-Meteo city search), Hijri calendar, pre-adzan desktop notifications, public-domain Opus adzan playback (`pw-play`), queued state writes, and an optional fullscreen blurred pre-adzan lock (`T-5m` lock -> unlockable at `T+5m` post-adzan after audio completes via `I have completed my prayer (Wallahi)`, with verified Sahih Bukhari/Muslim Hadiths in Arabic + EN/ID, MPRIS auto-pause, and 1-click `Emergency Dismiss`).
-- **Screen Break Plugin (`config/omarchy/plugins/han.break/`)**: Two-tier ergonomic rest reminder in `centerBegin` (`20m / 25s` 20-20-20 eye break + `50m / 10m` long recovery break) with multi-monitor blurred lock overlay, MPRIS media auto-pause, Wayland `IdleMonitor` smart reset (`ext-idle-notify-v1` + sleep/lock detection), prayer-window coordination with `han.adzan`, right-click quick pause/resume, and 1-click `Emergency Exit`.
+- **Prayer Times & Pre-Adzan Lock Plugin (`config/omarchy/plugins/han.adzan/`)**: Low-overhead offline astronomical prayer schedule and live bar countdown (`Kemenag RI`, `MUIS`, `MWL`, `Umm al-Qura`, `Egyptian`, `ISNA`) in `centerEnd` with auto city detection (`geo.omarchy.org` + Open-Meteo city search), Hijri calendar, pre-adzan desktop notifications, public-domain Opus adzan playback (`pw-play`), queued atomic state writes, `logind` sleep/lid-closed audio & wake resync (`PrepareForSleep` / `LidClosed` + wall-clock stale-lock auto-expiry), and an optional fullscreen blurred pre-adzan lock (`T-5m` lock -> unlockable at `T+5m` post-adzan after audio completes via `I have completed my prayer (Wallahi)`, with verified Sahih Bukhari/Muslim Hadiths in Arabic + EN/ID, MPRIS auto-pause, and 1-click `Emergency Dismiss`).
+- **Screen Break Plugin (`config/omarchy/plugins/han.break/`)**: Two-tier ergonomic rest reminder in `centerBegin` (`20m / 25s` 20-20-20 eye break + `50m / 10m` long recovery break) with persistent timers across shell reloads, multi-monitor blurred lock overlay, MPRIS media auto-pause, tiered smart idle/sleep/lid-closed tracking (`5m` micro reset / `10m` long reset with clamshell external-monitor awareness via `ext-idle-notify-v1` + `logind`), prayer-window coordination with `han.adzan`, right-click quick pause/resume, and 1-click `Emergency Exit`.
 - **Antigravity Account Switcher Plugin (`config/omarchy/plugins/han.agy-accounts/`)**: Native Quickshell `BarWidget` + `PopupCard` plugin in the `right` bar section (icon-only bar indicator by default with optional inline `Show name in bar` toggle and right-click cycle) for one-click Antigravity (`agy`) multi-account switching backed by GNOME Keyring, showing 5h/weekly quota bars, custom labels, interactive `agy login` add-account flow, and automatic restart/resume of open `agy` sessions.
 - **System Monitor Plugin (`config/omarchy/plugins/han.system-monitor/`)**: Native Quickshell `Panel` (`KeyboardPanel`) dashboard in the `right` bar section (inspired by `harshith.system-monitor`, MIT) with fixed-width bar modes (`Adaptive`, `CPU`, `Memory`, `GPU`, `Temp`, `Power`, `Both`, `Icon`), Intel `xe` GPU busy % (`idle_residency_ms`) and clock telemetry alongside `amdgpu`, 2-minute Canvas sparklines, per-core strip, top CPU/RAM processes with two-step `SIGTERM`, AC/battery & `omarchy-powerprofiles-set` controls, x86 `hwmon` (`coretemp`, `nvme`, `iwlwifi`) discovery, ZRAM compression ratio, mirrored network throughput, deferred disk/sensor sampling when collapsed, and clickable local mount capacity rows.
-- **Keybindings (`config/hypr/bindings.lua` & `hyprland.lua`)**: Disables preinstalled webapp bindings (`omarchy_preinstalled_bindings = false`), binds `Super + E` for Maximize / Full Width, and tunes `Super + - / =` step resize (`±135` / `±90`).
-- **Google Chrome GPU Flags (`config/chrome/chrome-flags.conf`)**: Enables Wayland Ozone, `--enable-gpu-rasterization`, `--enable-zero-copy`, `--ignore-gpu-blocklist`, and VA-API zero-copy decode/encode (`AcceleratedVideoDecodeLinuxGL`, `AcceleratedVideoDecodeLinuxZeroCopyGL`, `AcceleratedVideoEncoder`).
+- **Keybindings (`config/hypr/bindings.lua` & `hyprland.lua`)**: Disables preinstalled webapp bindings (`omarchy_preinstalled_bindings = false`), binds `Super + E` for Maximize / Full Width, `Super + Shift + M` to toggle the Spotify Web window, and tunes `Super + - / =` step resize (`±135` / `±90`).
+- **Google Chrome GPU Flags & Spotify Bridge (`config/chrome/`)**: Enables Wayland Ozone, `--enable-gpu-rasterization`, `--enable-zero-copy`, `--ignore-gpu-blocklist`, VA-API zero-copy decode/encode (`AcceleratedVideoDecodeLinuxGL`, `AcceleratedVideoDecodeLinuxZeroCopyGL`, `AcceleratedVideoEncoder`), and ships the local `han-spotify-bridge` MV3 extension scoped solely to `https://open.spotify.com/*` (`--load-extension` in `chrome-flags.conf` for Chromium/Brave/Edge, or 1-time `Load unpacked` from `chrome://extensions` Developer mode on branded Google Chrome).
 - **Foot Terminal (`config/foot/foot.ini`)**: Stock `JetBrainsMono Nerd Font:size=15` (calibrated for 2K display) with `resize-delay-ms=20` for fast tiling redraws.
-- **CLI Utilities (`local/bin/` & `config/bash/aliases.sh`)**: `omarchy-download` (`aria2c` + `yt-dlp` turbo downloader with Omarchy menu entry), `agyd`, `oc`, `oca`, Starship prompt, and Git identity/settings.
+- **CLI Utilities (`local/bin/` & `config/bash/aliases.sh`)**: `omarchy-download` (`aria2c` + `yt-dlp` turbo downloader with Omarchy menu entry), `han-spotify-bridge-host`, `agyd`, `oc`, `oca`, Starship prompt, and Git identity/settings.
 
 ### Optional System-Level Performance Tuning (`system/`)
 Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept separate from `bootstrap.sh` so user-space restore needs no root):
@@ -39,6 +40,7 @@ Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept se
 | Keybinding | Action | Description |
 | :--- | :--- | :--- |
 | `Super + E` | Maximize / Full width | Toggle maximized window with glowing amber border and top-bar indicator (replaces `Super + Alt + F`) |
+| `Super + Shift + M` | Toggle Spotify Web window | Move Spotify Web between silent `special:spotify` background and active workspace |
 | `Super + -` / `Super + =` | Horizontal resize | Step-resize active window horizontally (`±135`) |
 | `Super + Shift + -` / `Super + Shift + =` | Vertical resize | Step-resize active window vertically (`±90`) |
 
@@ -88,6 +90,7 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │   │       │   ├── manifest.json
 │   │       │   ├── BarWidget.qml
 │   │       │   ├── LockOverlay.qml
+│   │       │   ├── SmoothWheel.qml
 │   │       │   ├── PrayerMath.js
 │   │       │   ├── Hadiths.js
 │   │       │   ├── assets/
@@ -96,6 +99,7 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │   │       ├── han.agy-accounts/                   # Antigravity (agy) multi-account switcher & auto-resume plugin
 │   │       │   ├── manifest.json
 │   │       │   ├── BarWidget.qml
+│   │       │   ├── SmoothWheel.qml
 │   │       │   ├── Model.js
 │   │       │   ├── agy_accounts.py
 │   │       │   ├── assets/
@@ -105,6 +109,7 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │   │       │   ├── manifest.json
 │   │       │   ├── BarWidget.qml
 │   │       │   ├── BreakOverlay.qml
+│   │       │   ├── SmoothWheel.qml
 │   │       │   ├── BreakLogic.js
 │   │       │   ├── i18n/
 │   │       │   └── tests/
@@ -112,11 +117,20 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │   │       │   ├── manifest.json
 │   │       │   ├── BarWidget.qml
 │   │       │   └── i18n/en.json
+│   │       ├── han.spotify/                        # Background Spotify Web controller, library/search/queue panel
+│   │       │   ├── manifest.json
+│   │       │   ├── SpotifyWidget.qml
+│   │       │   ├── SmoothWheel.qml
+│   │       │   ├── Model.js
+│   │       │   ├── spotify_ctl.py
+│   │       │   ├── i18n/
+│   │       │   └── tests/
 │   │       └── han.system-monitor/                 # x86/Intel xe system monitor dashboard & bar widget
 │   │           ├── LICENSE
 │   │           ├── manifest.json
 │   │           ├── Panel.qml
 │   │           ├── Metrics.qml
+│   │           ├── SmoothWheel.qml
 │   │           ├── Model.js
 │   │           ├── Sparkline.qml
 │   │           ├── discover-sensors.sh
@@ -124,7 +138,8 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │   │           ├── i18n/en.json
 │   │           └── tests/
 │   ├── chrome/
-│   │   └── chrome-flags.conf                       # Wayland, GPU rasterization, zero-copy, VA-API flags
+│   │   ├── chrome-flags.conf                       # Wayland, GPU rasterization, zero-copy, VA-API flags & extension loader
+│   │   └── spotify-bridge/                         # MV3 Chrome extension (`page_hook.js`, `content.js`, `background.js`) scoped to open.spotify.com
 │   ├── easyeffects/
 │   │   ├── autoload/output/                        # Speaker-only autoload mapping (`HiFi__Speaker__sink:Speaker.json`)
 │   │   └── output/                                 # `Panasonic CF-FV1 MaxxAudio.json` and `Neutral.json` fallback presets
@@ -140,6 +155,7 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 ├── local/
 │   └── bin/
 │       ├── agyd                                    # Auto-permission wrapper for Antigravity CLI
+│       ├── han-spotify-bridge-host                 # Chrome Native Messaging host & Unix RPC socket bridge
 │       ├── oc                                      # OpenCode CLI runner
 │       ├── oca                                     # OpenCode CLI runner with auto-approve permissions
 │       └── omarchy-download                        # Turbo downloader (aria2c + yt-dlp)

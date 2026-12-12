@@ -22,7 +22,7 @@
       "microDurationSeconds": 25,
       "longIntervalMinutes": 50,
       "longDurationSeconds": 600,
-      "idleResetMinutes": 3,
+      "idleResetMinutes": 5,
       "respectInhibitors": true,
       "pauseMediaOnBreak": true,
       "deferNearPrayer": true
@@ -67,8 +67,8 @@
       {
         "key": "idleResetMinutes",
         "type": "number",
-        "label": "Idle duration in minutes that resets timers (0, 2, 3, 5)",
-        "defaultValue": 3
+        "label": "Idle duration in minutes that resets eye break (0, 3, 5, 10)",
+        "defaultValue": 5
       },
       {
         "key": "respectInhibitors",

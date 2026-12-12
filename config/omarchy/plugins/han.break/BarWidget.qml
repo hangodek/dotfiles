@@ -29,29 +29,50 @@ BarWidget {
   readonly property int microDurationSeconds: Math.max(10, Math.min(180, Number(setting("microDurationSeconds", 25)) || 25))
   readonly property int longIntervalMinutes: Math.max(microIntervalMinutes, Math.min(180, Number(setting("longIntervalMinutes", 50)) || 50))
   readonly property int longDurationSeconds: Math.max(60, Math.min(1800, Number(setting("longDurationSeconds", 600)) || 600))
-  readonly property int idleResetMinutes: Math.max(0, Math.min(30, Number(setting("idleResetMinutes", 3)) || 0))
+  readonly property int idleResetMinutes: {
+    var v = Number(setting("idleResetMinutes", 5))
+    return Math.max(0, Math.min(30, isFinite(v) ? v : 5))
+  }
   readonly property bool respectInhibitors: setting("respectInhibitors", true) !== false
   readonly property bool pauseMediaOnBreak: setting("pauseMediaOnBreak", true) !== false
   readonly property bool deferNearPrayer: setting("deferNearPrayer", true) !== false
 
-  readonly property string adzanDir: {
-    var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
-    return base + "/han.adzan"
-  }
+  readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+  readonly property string adzanDir: stateHome + "/han.adzan"
   readonly property string adzanSchedulePath: adzanDir + "/schedule.json"
   readonly property string adzanLockPath: adzanDir + "/lock.json"
+  readonly property string breakStateDir: stateHome + "/han.break"
+  readonly property string breakStatePath: breakStateDir + "/state.json"
 
   property var adzanSchedule: null
   property bool prayerLockActive: false
   property bool userIdle: false
+  property bool sleeping: false
+  property bool lidClosed: false
+  property double idleBackdateMs: 0
   property double lockStartedAtMs: 0
   property double lastTickMs: 0
+  property double lastPersistMs: 0
+  property bool stateLoaded: false
+  property var writeQueue: []
+
+  readonly property bool hasExternalMonitor: {
+    var screens = Quickshell.screens
+    if (!screens) return false
+    for (var i = 0; i < screens.length; i++) {
+      var nm = String((screens[i] && screens[i].name) || "")
+      if (nm && nm.toLowerCase().indexOf("edp") !== 0) return true
+    }
+    return false
+  }
+  readonly property bool darkLidClosed: root.lidClosed && !root.hasExternalMonitor
 
   property var breakState: ({
     microElapsedSec: 0,
     longElapsedSec: 0,
     activeBreak: null,
-    pausedUntilMs: 0
+    pausedUntilMs: 0,
+    awaySinceMs: 0
   })
   property int breakRemainingSec: 0
   property bool deferredByPrayer: false
@@ -66,7 +87,7 @@ BarWidget {
 
   readonly property bool isOverlayActive: root.previewBreakRemainingSec > 0
     ? true
-    : !!(root.breakState && root.breakState.activeBreak && root.breakRemainingSec > 0 && !root.prayerLockActive)
+    : !!(root.breakState && root.breakState.activeBreak && root.breakRemainingSec > 0 && !root.prayerLockActive && !root.sleeping && !root.darkLidClosed)
 
   readonly property bool isManuallyPaused: !!(root.breakState && root.breakState.pausedUntilMs > Date.now())
   readonly property int pauseRemainingSec: isManuallyPaused
@@ -79,13 +100,13 @@ BarWidget {
   readonly property string barLabelText: {
     if (root.bar && root.bar.vertical) {
       if (!root.enabled) return "󰔞"
-      return (root.isManuallyPaused || root.userIdle) ? "󰏤" : "󱎫"
+      return (root.isManuallyPaused || root.userIdle || root.sleeping || root.darkLidClosed) ? "󰏤" : "󱎫"
     }
     if (!root.enabled) return root.showBarCountdown ? ("󰔞  " + strings.t("widget.off")) : "󰔞"
     if (root.isManuallyPaused) {
       return root.showBarCountdown ? ("󰏤  " + Logic.formatBarCountdown(root.pauseRemainingSec)) : "󰏤"
     }
-    if (root.userIdle) {
+    if (root.userIdle || root.sleeping || root.darkLidClosed) {
       return root.showBarCountdown ? ("󰏤  " + strings.t("widget.idleHold")) : "󰏤"
     }
     if (!root.showBarCountdown) return "󱎫"
@@ -204,6 +225,42 @@ BarWidget {
     }
   }
 
+  function pumpWriteQueue() {
+    if (fileWriteProc.running || root.writeQueue.length === 0) return
+    var nextJob = root.writeQueue.shift()
+    fileWriteProc.command = [
+      "sh", "-c",
+      "mkdir -p \"$(dirname \"$1\")\" && tmp=\"$1.tmp.$$\" && printf '%s' \"$2\" > \"$tmp\" && mv -f \"$tmp\" \"$1\"",
+      "sh", nextJob.path, nextJob.json
+    ]
+    fileWriteProc.running = true
+  }
+
+  function enqueueJsonWrite(path, payloadObj) {
+    var json = JSON.stringify(payloadObj)
+    var q = []
+    for (var i = 0; i < root.writeQueue.length; i++) {
+      if (root.writeQueue[i].path !== path) q.push(root.writeQueue[i])
+    }
+    q.push({ path: path, json: json })
+    root.writeQueue = q
+    pumpWriteQueue()
+  }
+
+  function persistStateNow() {
+    if (root.isPreviewMode || !root.stateLoaded) return
+    var nowMs = Date.now()
+    root.lastPersistMs = nowMs
+    enqueueJsonWrite(root.breakStatePath, {
+      savedAtMs: nowMs,
+      microElapsedSec: Math.round(root.breakState.microElapsedSec || 0),
+      longElapsedSec: Math.round(root.breakState.longElapsedSec || 0),
+      activeBreak: root.breakState.activeBreak || null,
+      pausedUntilMs: root.breakState.pausedUntilMs || 0,
+      awaySinceMs: root.breakState.awaySinceMs || 0
+    })
+  }
+
   function checkSystemScreenLocked() {
     if (!root.bar || !root.bar.shell) return false
     var svc = null
@@ -235,7 +292,11 @@ BarWidget {
 
     var nearestPrayerSec = Logic.nearestUpcomingPrayerSec(root.adzanSchedule, nowMs)
     var res = Logic.stepState(root.breakState, nowMs, deltaSec, {
-      userIdle: root.userIdle || sysLocked,
+      userIdle: root.userIdle,
+      sysLocked: sysLocked,
+      sleeping: root.sleeping,
+      darkLidClosed: root.darkLidClosed,
+      awaySinceMs: root.idleBackdateMs,
       prayerLockActive: root.prayerLockActive,
       nearestPrayerSec: nearestPrayerSec,
       lockHeldSec: lockHeldSec
@@ -250,7 +311,11 @@ BarWidget {
       root.popupOpen = false
       root.activeTip = Logic.pickTip(res.triggeredBreak, root.tipSeed)
       root.tipSeed += 1
-      if (root.pauseMediaOnBreak) pauseActiveMedia()
+      if (root.pauseMediaOnBreak && !root.sleeping && !root.darkLidClosed) pauseActiveMedia()
+    }
+
+    if (res.triggeredBreak || res.finishedBreak || res.idleReset || (nowMs - root.lastPersistMs >= 60000)) {
+      persistStateNow()
     }
 
     scheduleNextTick()
@@ -261,10 +326,47 @@ BarWidget {
       tickTimer.stop()
       return
     }
+    var hasActive = !!(root.breakState && root.breakState.activeBreak)
+    if (!root.enabled && !hasActive) {
+      tickTimer.stop()
+      return
+    }
+    if ((root.sleeping || root.darkLidClosed) && !hasActive) {
+      tickTimer.stop()
+      return
+    }
     var fastNeeded = root.isOverlayActive
       || root.isApproaching
       || (root.popupOpen && (root.nextInfo.nextInSec <= 120 || root.isManuallyPaused))
-    tickTimer.interval = fastNeeded ? 1000 : 5000
+    if (fastNeeded) {
+      tickTimer.interval = 1000
+      tickTimer.restart()
+      return
+    }
+    var nowMs = Date.now()
+    if (root.userIdle && !root.popupOpen) {
+      var cfg = normalizedCfg()
+      var awayStart = (root.breakState && root.breakState.awaySinceMs) || root.idleBackdateMs || 0
+      if ((root.breakState.longElapsedSec || 0) > 0 && cfg.longResetSec > 0 && awayStart > 0) {
+        var remLongMs = (awayStart + cfg.longResetSec * 1000) - nowMs
+        if (remLongMs > 0) {
+          tickTimer.interval = Math.max(1000, Math.min(600000, remLongMs + 150))
+          tickTimer.restart()
+          return
+        }
+      }
+      tickTimer.stop()
+      return
+    }
+    if (root.isManuallyPaused) {
+      var remPauseMs = Math.max(1000, root.breakState.pausedUntilMs - nowMs + 100)
+      tickTimer.interval = Math.min(60000, remPauseMs)
+      tickTimer.restart()
+      return
+    }
+    var nextIn = root.nextInfo ? root.nextInfo.nextInSec : 120
+    var toFastMs = Math.max(1000, (nextIn - 59) * 1000)
+    tickTimer.interval = Math.min(10000, toFastMs)
     tickTimer.restart()
   }
 
@@ -278,7 +380,8 @@ BarWidget {
     var st = Logic.startBreakState(root.breakState, breakType, nowMs, cfg, isPreview === true)
     root.breakState = st
     root.breakRemainingSec = st.activeBreak ? st.activeBreak.durationSec : 0
-    if (!isPreview && root.pauseMediaOnBreak) pauseActiveMedia()
+    if (!isPreview && root.pauseMediaOnBreak && !root.sleeping && !root.darkLidClosed) pauseActiveMedia()
+    if (!isPreview) persistStateNow()
     scheduleNextTick()
   }
 
@@ -289,10 +392,12 @@ BarWidget {
       microElapsedSec: microSec,
       longElapsedSec: longSec,
       activeBreak: null,
-      pausedUntilMs: pausedUntilMs
+      pausedUntilMs: pausedUntilMs,
+      awaySinceMs: 0
     }
     root.breakRemainingSec = 0
     root.nextInfo = Logic.computeNextInfo(root.breakState, normalizedCfg())
+    persistStateNow()
     scheduleNextTick()
   }
 
@@ -361,10 +466,30 @@ BarWidget {
       root.activeTip = Logic.pickTip(root.previewBreakType || "micro", 0)
       return
     }
+    stateFile.reload()
     adzanScheduleFile.reload()
     adzanLockFile.reload()
+    lidInitProc.running = true
+    sleepMonitorProc.running = true
     root.nextInfo = Logic.computeNextInfo(root.breakState, normalizedCfg())
     scheduleNextTick()
+  }
+
+  function statusJson() {
+    return JSON.stringify({
+      enabled: root.enabled,
+      microElapsedSec: Math.round(root.breakState.microElapsedSec || 0),
+      longElapsedSec: Math.round(root.breakState.longElapsedSec || 0),
+      microLeftSec: root.nextInfo ? root.nextInfo.microLeftSec : 0,
+      longLeftSec: root.nextInfo ? root.nextInfo.longLeftSec : 0,
+      activeBreak: root.breakState.activeBreak || null,
+      userIdle: root.userIdle,
+      sleeping: root.sleeping,
+      lidClosed: root.lidClosed,
+      darkLidClosed: root.darkLidClosed,
+      prayerLockActive: root.prayerLockActive,
+      deferredByPrayer: root.deferredByPrayer
+    })
   }
 
   onEnabledChanged: if (!isPreviewMode) {
@@ -376,28 +501,103 @@ BarWidget {
 
   onBarChanged: if (root.bar) root.initStartup()
   Component.onCompleted: root.initStartup()
+  Component.onDestruction: sleepMonitorProc.running = false
 
   IdleMonitor {
     id: idleMonitor
     enabled: !root.isPreviewMode && root.enabled && root.idleResetMinutes > 0
-    timeout: Math.max(30, root.idleResetMinutes * 60)
+    timeout: Math.max(60, root.idleResetMinutes * 60)
     respectInhibitors: root.respectInhibitors
     onIsIdleChanged: {
       if (isIdle) {
         root.userIdle = true
-        // User has already been away for `idleResetMinutes` — reset timers immediately.
-        root.breakState = {
-          microElapsedSec: 0,
-          longElapsedSec: 0,
-          activeBreak: null,
-          pausedUntilMs: root.breakState.pausedUntilMs || 0
-        }
-        root.breakRemainingSec = 0
-        root.nextInfo = Logic.computeNextInfo(root.breakState, root.normalizedCfg())
+        root.idleBackdateMs = Date.now() - Math.max(60, root.idleResetMinutes * 60) * 1000
+        root.stepTimersNow()
+        root.persistStateNow()
       } else {
         root.userIdle = false
-        root.lastTickMs = Date.now()
+        root.idleBackdateMs = 0
         root.stepTimersNow()
+        root.persistStateNow()
+      }
+    }
+  }
+
+  Connections {
+    target: Quickshell
+    function onScreensChanged() {
+      if (!root.isPreviewMode) root.stepTimersNow()
+    }
+  }
+
+  FileView {
+    id: stateFile
+    path: root.breakStatePath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      try {
+        var parsed = JSON.parse(text())
+        var rec = Logic.reconcilePersistedState(parsed, Date.now(), currentConfigObj())
+        root.breakState = rec.state
+        root.breakRemainingSec = rec.breakRemainingSec
+        root.nextInfo = rec.next
+        if (rec.state && rec.state.activeBreak) {
+          root.activeTip = Logic.pickTip(rec.state.activeBreak.type, root.tipSeed)
+          root.tipSeed += 1
+        }
+      } catch (_e) {}
+      root.stateLoaded = true
+      root.lastTickMs = Date.now()
+      root.scheduleNextTick()
+    }
+    onLoadFailed: {
+      root.stateLoaded = true
+    }
+  }
+
+  Process {
+    id: fileWriteProc
+    onExited: root.pumpWriteQueue()
+  }
+
+  Process {
+    id: lidInitProc
+    command: ["busctl", "--timeout=2", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "LidClosed"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var out = String(text || "").trim()
+        root.lidClosed = out === "b true"
+      }
+    }
+  }
+
+  Process {
+    id: sleepMonitorProc
+    command: ["stdbuf", "-oL", "gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var s = String(line || "")
+        if (s.indexOf("PrepareForSleep (true") !== -1) {
+          root.sleeping = true
+          root.stepTimersNow()
+          root.persistStateNow()
+        } else if (s.indexOf("PrepareForSleep (false") !== -1) {
+          root.sleeping = false
+          root.stepTimersNow()
+          root.persistStateNow()
+        } else if (s.indexOf("LidClosed") !== -1) {
+          if (s.indexOf("<true>") !== -1) {
+            root.lidClosed = true
+            root.stepTimersNow()
+            root.persistStateNow()
+          } else if (s.indexOf("<false>") !== -1) {
+            root.lidClosed = false
+            root.stepTimersNow()
+            root.persistStateNow()
+          }
+        }
       }
     }
   }
@@ -456,6 +656,7 @@ BarWidget {
     function open(): void { if (!root.popupOpen) root.togglePopup() }
     function close(): void { root.close() }
     function toggle(): void { root.togglePopup() }
+    function status(): string { return root.statusJson() }
   }
 
   BreakOverlay {
@@ -479,7 +680,7 @@ BarWidget {
     text: root.barLabelText
     centerFigures: false
     active: root.isApproaching
-    dimmed: !root.enabled || root.isManuallyPaused || root.userIdle
+    dimmed: !root.enabled || root.isManuallyPaused || root.userIdle || root.sleeping || root.darkLidClosed
     tooltipText: root.buildTooltip()
     onPressed: function (mouseButton) {
       if (mouseButton === Qt.RightButton || mouseButton === Qt.MiddleButton) {
@@ -509,7 +710,7 @@ BarWidget {
       interactive: contentHeight > height
       boundsBehavior: Flickable.StopAtBounds
 
-      WheelScroll { flickable: cardScroll }
+      SmoothWheel { flickable: cardScroll }
 
       Column {
         id: cardColumn
@@ -571,7 +772,7 @@ BarWidget {
               text: {
                 if (!root.enabled) return strings.t("panel.offState")
                 if (root.isManuallyPaused) return strings.t("panel.pausedState").arg(Logic.formatPanelCountdown(root.pauseRemainingSec))
-                if (root.userIdle) return strings.t("panel.idleState")
+                if (root.userIdle || root.sleeping || root.darkLidClosed) return strings.t("panel.idleState")
                 return root.nextInfo.nextType === "long"
                   ? strings.t("panel.nextLongIn").arg(Logic.formatPanelCountdown(root.effectiveNextSec))
                   : strings.t("panel.nextMicroIn").arg(Logic.formatPanelCountdown(root.effectiveNextSec))
@@ -768,7 +969,7 @@ BarWidget {
             valueText: root.idleResetMinutes > 0
               ? strings.t("panel.valMin").arg(Commons.I18n.formatNumber(root.idleResetMinutes))
               : strings.t("panel.valOff")
-            onActivated: root.cycleSetting("idleResetMinutes", [0, 2, 3, 5], root.idleResetMinutes)
+            onActivated: root.cycleSetting("idleResetMinutes", [0, 3, 5, 10], root.idleResetMinutes)
           }
 
           PrefToggleRow {

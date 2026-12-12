@@ -583,6 +583,8 @@ Panel {
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         ScrollBar.vertical.policy: panelColumn.implicitHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
 
+        SmoothWheel { flickable: scrollArea.contentItem }
+
         Binding {
           target: scrollArea.contentItem
           property: "interactive"

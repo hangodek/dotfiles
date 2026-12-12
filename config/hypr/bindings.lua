@@ -11,3 +11,6 @@ o.rebind("SUPER + code:20", "Expand window left", hl.dsp.window.resize({ x = -13
 o.rebind("SUPER + code:21", "Shrink window left", hl.dsp.window.resize({ x = 135, y = 0, relative = true }))
 o.rebind("SUPER + SHIFT + code:20", "Shrink window up", hl.dsp.window.resize({ x = 0, y = -90, relative = true }))
 o.rebind("SUPER + SHIFT + code:21", "Expand window down", hl.dsp.window.resize({ x = 0, y = 90, relative = true }))
+
+-- Toggle Spotify Web window between background special:spotify and active workspace
+o.bind("SUPER + SHIFT + M", "Toggle Spotify Web window", "python3 ~/.config/omarchy/plugins/han.spotify/spotify_ctl.py toggle-window")

@@ -38,7 +38,7 @@ BarWidget {
       if (name === "fullscreen") {
         var val = parseInt(String(event.data || "0").trim(), 10)
         root.isFullWidth = (!isNaN(val) && val > 0)
-      } else if (name === "focusedmon" || name === "workspace") {
+      } else if (name === "focusedmon") {
         Hyprland.refreshToplevels()
       }
     }

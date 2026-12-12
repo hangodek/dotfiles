@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Han Spotify Bridge",
+  "version": "1.0.0",
+  "description": "Bridges Spotify Web Player with the han.spotify Omarchy shell widget",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzspCKb9zMoSoD2RctaxHmdeIv75IHVP/cO1+1LeB3jcBviVYWNXF2DF8zyuivcoFjBdXVSF0pSgtJNUZffLeeeu8LLKHpA2NsPzHsQ/Qn8PXirMS76K+xL/pSLj9Y3T2eh3BjtNYR110ZZPE0d1vOKESxAJTdRsEDdHMQS7ZGa+6lWg5bU/lU7ezcEK/OFodToW9l7b6OZFbPEtqgL2oN1lgxbRE19F81sdeyV9OyT0uS1FWxM1pJJ1VEMTIVXZ2TMr1BR7/UP+ktXV4eo053XYCaAl1+UbIz6wxrXYZPaYdsR2ZyrxdsToiRMgl2TB3yGmbAqPm5lLxK0brg/t0jwIDAQAB",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://open.spotify.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://open.spotify.com/*"
+      ],
+      "js": [
+        "page_hook.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://open.spotify.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -73,8 +73,18 @@ Item {
       }
 
       FocusScope {
+        id: focusScope
         anchors.fill: parent
         focus: true
+
+        onVisibleChanged: if (visible) Qt.callLater(function () { focusScope.forceActiveFocus() })
+
+        Connections {
+          target: Quickshell
+          function onScreensChanged() {
+            if (win.visible) Qt.callLater(function () { focusScope.forceActiveFocus() })
+          }
+        }
 
         Keys.onPressed: function (event) {
           event.accepted = true

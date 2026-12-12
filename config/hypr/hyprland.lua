@@ -30,3 +30,11 @@ require("default.hypr.toggles")
 
 -- Add any other personal Hyprland configuration below.
 -- o.window("qemu", { workspace = "5" })
+
+-- Keep Spotify WebApp tucked silently in special:spotify by default.
+o.window("^chrome-open\\.spotify\\.com__.*", {
+  workspace = "special:spotify silent",
+  float = true,
+  center = true,
+  size = { 1280, 920 },
+})

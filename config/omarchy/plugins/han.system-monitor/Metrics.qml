@@ -190,12 +190,11 @@ Item {
   function appendHistory(current, timestamp, value) {
     if (!isFinite(value) || value < 0) return current
     var cutoff = timestamp - historyWindowMs
-    var next = []
-    for (var i = 0; i < current.length; i++) {
-      if (current[i].time >= cutoff) next.push(current[i])
-    }
+    var startIdx = 0
+    while (startIdx < current.length && current[startIdx].time < cutoff) startIdx++
+    var minStart = Math.max(startIdx, current.length - 129)
+    var next = minStart > 0 ? current.slice(minStart) : current.slice()
     next.push({ time: timestamp, value: value })
-    if (next.length > 130) next = next.slice(next.length - 130)
     return next
   }
 
@@ -243,7 +242,7 @@ Item {
     if (cpuTempPath !== "") temperatureFile.reload()
     if (gpuBusyPath !== "") gpuBusyFile.reload()
     if (gpuIdleMsPath !== "") gpuIdleMsFile.reload()
-    if (gpuTempPath !== "") gpuTemperatureFile.reload()
+    if (gpuTempPath !== "" && (panelOpen || tooltipActive)) gpuTemperatureFile.reload()
 
     if (panelOpen || tooltipActive || (_routeSampleTick % 6) === 0) {
       routeFile.reload()

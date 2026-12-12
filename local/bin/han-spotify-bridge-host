@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+Native Messaging host and Unix-domain RPC bridge for Han Spotify Bridge.
+Spawned automatically by Chrome when https://open.spotify.com/ loads the extension.
+"""
+
+import asyncio
+import json
+import os
+import signal
+import struct
+import sys
+import tempfile
+import threading
+import uuid
+
+MAX_NATIVE_FRAME = 1024 * 1024
+MAX_RPC_PAYLOAD = 262144
+
+
+def runtime_dir() -> str:
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def state_dir() -> str:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "han.spotify")
+
+
+def sock_path() -> str:
+    return os.path.join(runtime_dir(), "han-spotify-bridge.sock")
+
+
+def state_file_path() -> str:
+    return os.path.join(state_dir(), "bridge-state.json")
+
+
+def atomic_write_json(path: str, payload: dict) -> None:
+    parent = os.path.dirname(path)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    fd, tmp_path = tempfile.mkstemp(prefix=".state-", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def encode_native_message(obj: dict) -> bytes:
+    body = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(body) > MAX_NATIVE_FRAME:
+        raise ValueError("native frame too large")
+    return struct.pack("<I", len(body)) + body
+
+
+def read_exact_blocking(fd: int, size: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = os.read(fd, size - len(buf))
+        if not chunk:
+            raise EOFError()
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class BridgeHost:
+    def __init__(self) -> None:
+        self.pending: dict[str, asyncio.Future] = {}
+        self.last_state_digest = ""
+        self.sock_file = sock_path()
+        self.sock_ino: int | None = None
+        self.server: asyncio.AbstractServer | None = None
+        self.write_lock = asyncio.Lock()
+        self.stop_event = asyncio.Event()
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    async def write_native(self, obj: dict) -> None:
+        frame = encode_native_message(obj)
+        async with self.write_lock:
+            out_fd = sys.stdout.fileno()
+            view = memoryview(frame)
+            written = 0
+            while written < len(frame):
+                written += os.write(out_fd, view[written:])
+
+    def publish_state(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        digest = json.dumps(state, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if digest == self.last_state_digest:
+            return
+        self.last_state_digest = digest
+        try:
+            atomic_write_json(state_file_path(), state)
+        except OSError:
+            pass
+
+    def handle_native_message(self, msg: dict) -> None:
+        if msg.get("type") == "state":
+            self.publish_state(msg.get("data") or {})
+            return
+
+        req_id = msg.get("id")
+        if isinstance(req_id, str) and req_id in self.pending:
+            fut = self.pending.pop(req_id)
+            if not fut.done():
+                fut.set_result(msg)
+            res = msg.get("result")
+            if msg.get("ok") and isinstance(res, dict):
+                if "state" in res and isinstance(res["state"], dict):
+                    self.publish_state(res["state"])
+                elif "trackTitle" in res and "connected" in res:
+                    self.publish_state(res)
+
+    def stdin_reader_thread(self) -> None:
+        in_fd = sys.stdin.fileno()
+        try:
+            while not self.stop_event.is_set():
+                header = read_exact_blocking(in_fd, 4)
+                (length,) = struct.unpack("<I", header)
+                if length == 0 or length > MAX_NATIVE_FRAME:
+                    break
+                payload = read_exact_blocking(in_fd, length)
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                if isinstance(msg, dict) and self.loop is not None:
+                    self.loop.call_soon_threadsafe(self.handle_native_message, msg)
+        except (EOFError, OSError):
+            pass
+        finally:
+            if self.loop is not None and not self.loop.is_closed():
+                self.loop.call_soon_threadsafe(self.fail_pending_and_stop)
+
+    def fail_pending_and_stop(self) -> None:
+        self.stop_event.set()
+        for req_id, fut in list(self.pending.items()):
+            if not fut.done():
+                fut.set_result({"id": req_id, "ok": False, "error": "host_disconnected"})
+        self.pending.clear()
+
+    async def handle_unix_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            raw = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=2.0)
+        except asyncio.LimitOverrunError:
+            writer.write(b'{"ok":false,"error":"request_too_large"}\n')
+            await writer.drain()
+            writer.close()
+            return
+        except Exception:
+            try:
+                raw = await asyncio.wait_for(reader.read(MAX_RPC_PAYLOAD), timeout=1.0)
+            except Exception:
+                writer.close()
+                return
+
+        if len(raw) > MAX_RPC_PAYLOAD:
+            writer.write(b'{"ok":false,"error":"request_too_large"}\n')
+            await writer.drain()
+            writer.close()
+            return
+
+        try:
+            req = json.loads(raw.decode("utf-8").strip())
+        except Exception:
+            writer.write(b'{"ok":false,"error":"invalid_json"}\n')
+            await writer.drain()
+            writer.close()
+            return
+
+        if not isinstance(req, dict) or not req.get("method"):
+            writer.write(b'{"ok":false,"error":"missing_method"}\n')
+            await writer.drain()
+            writer.close()
+            return
+
+        req_id = uuid.uuid4().hex
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self.pending[req_id] = fut
+
+        timeout_sec = float(req.get("timeout", 4.5))
+        timeout_sec = max(0.5, min(18.0, timeout_sec))
+
+        try:
+            await self.write_native({
+                "id": req_id,
+                "method": str(req["method"]),
+                "params": req.get("params") if isinstance(req.get("params"), dict) else {},
+            })
+            reply = await asyncio.wait_for(fut, timeout=timeout_sec)
+        except asyncio.TimeoutError:
+            self.pending.pop(req_id, None)
+            reply = {"ok": False, "error": "timeout"}
+        except Exception as exc:
+            self.pending.pop(req_id, None)
+            reply = {"ok": False, "error": str(exc)}
+
+        out = (json.dumps(reply, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            writer.write(out)
+            await writer.drain()
+        except OSError:
+            pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def start(self) -> None:
+        self.loop = asyncio.get_running_loop()
+
+        os.makedirs(os.path.dirname(self.sock_file), mode=0o700, exist_ok=True)
+        try:
+            os.unlink(self.sock_file)
+        except FileNotFoundError:
+            pass
+
+        self.server = await asyncio.start_unix_server(
+            self.handle_unix_client,
+            path=self.sock_file,
+            limit=MAX_RPC_PAYLOAD,
+        )
+        os.chmod(self.sock_file, 0o600)
+        try:
+            self.sock_ino = os.stat(self.sock_file).st_ino
+        except OSError:
+            self.sock_ino = None
+
+        reader_thread = threading.Thread(target=self.stdin_reader_thread, daemon=True)
+        reader_thread.start()
+
+        await self.stop_event.wait()
+        await self.cleanup()
+
+    async def cleanup(self) -> None:
+        if self.server:
+            self.server.close()
+            try:
+                await self.server.wait_closed()
+            except Exception:
+                pass
+        # Reset bridge connectivity state and unlink only if this process owns the inode.
+        try:
+            if self.sock_ino is not None and os.stat(self.sock_file).st_ino == self.sock_ino:
+                os.unlink(self.sock_file)
+                self.publish_state({"connected": False, "tabOpen": False})
+        except OSError:
+            pass
+
+
+def main() -> int:
+    host = BridgeHost()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, host.fail_pending_and_stop)
+        except NotImplementedError:
+            pass
+
+    try:
+        loop.run_until_complete(host.start())
+    finally:
+        loop.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

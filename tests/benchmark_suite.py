@@ -27,11 +27,13 @@ def main():
         ("config/omarchy/extensions/omarchy-menu.jsonc", ".config/omarchy/extensions/omarchy-menu.jsonc"),
         ("config/foot/foot.ini", ".config/foot/foot.ini"),
         ("config/chrome/chrome-flags.conf", ".config/chrome-flags.conf"),
+        ("config/chrome/spotify-bridge", ".config/han-spotify-bridge"),
         ("config/starship.toml", ".config/starship.toml"),
         ("config/git/config", ".config/git/config"),
         ("config/bash/aliases.sh", ".bash_aliases"),
         ("config/systemd/user/easyeffects.service", ".config/systemd/user/easyeffects.service"),
         ("local/bin/omarchy-download", ".local/bin/omarchy-download"),
+        ("local/bin/han-spotify-bridge-host", ".local/bin/han-spotify-bridge-host"),
         ("local/bin/agyd", ".local/bin/agyd"),
         ("local/bin/oc", ".local/bin/oc"),
         ("local/bin/oca", ".local/bin/oca"),
@@ -53,7 +55,7 @@ def main():
         print(f"{FAIL} hyprctl configerrors:\n{res.stdout}{res.stderr}")
         failures += 1
 
-    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break"):
+    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify"):
         plugin_dir = os.path.join(HOME, ".config/omarchy/plugins", plugin_name)
         p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
         if p_res.returncode == 0:
@@ -110,6 +112,25 @@ def main():
         print(f"{PASS} han.break BreakLogic & UI safety tests")
     else:
         print(f"{FAIL} han.break BreakLogic tests:\n{break_js.stdout}{break_js.stderr}")
+        failures += 1
+
+    spotify_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.spotify/tests")
+    sp_js = subprocess.run(["node", os.path.join(spotify_tests, "test_model.mjs")], capture_output=True, text=True)
+    if sp_js.returncode == 0:
+        print(f"{PASS} han.spotify Model.js & UI safety tests")
+    else:
+        print(f"{FAIL} han.spotify Model.js tests:\n{sp_js.stdout}{sp_js.stderr}")
+        failures += 1
+
+    sp_py = subprocess.run(
+        ["python3", "-B", "-m", "unittest", "discover", "-s", spotify_tests, "-v"],
+        capture_output=True,
+        text=True,
+    )
+    if sp_py.returncode == 0:
+        print(f"{PASS} han.spotify bridge & controller python tests")
+    else:
+        print(f"{FAIL} han.spotify python tests:\n{sp_py.stdout}{sp_py.stderr}")
         failures += 1
 
     sys.exit(1 if failures else 0)

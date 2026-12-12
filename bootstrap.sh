@@ -21,7 +21,7 @@ link_with_backup() {
   if [[ -e "$dest" && ! -L "$dest" ]]; then
     mv "$dest" "${dest}.bak.$(date +%s)"
   fi
-  ln -sf "$src" "$dest"
+  ln -sfn "$src" "$dest"
 }
 
 echo "--> Linking Hyprland configs..."
@@ -125,6 +125,24 @@ if [[ -f "$DOTFILES/config/chrome/chrome-flags.conf" ]]; then
   echo "    linked chrome-flags.conf"
 fi
 
+if [[ -d "$DOTFILES/config/chrome/spotify-bridge" ]]; then
+  link_with_backup "$DOTFILES/config/chrome/spotify-bridge" "$TARGET_HOME/.config/han-spotify-bridge"
+  echo "    linked han-spotify-bridge Chrome extension"
+  mkdir -p "$TARGET_HOME/.config/google-chrome/NativeMessagingHosts"
+  cat > "$TARGET_HOME/.config/google-chrome/NativeMessagingHosts/com.han.spotify_bridge.json" <<EOF
+{
+  "name": "com.han.spotify_bridge",
+  "description": "Han Spotify Web Player Native Messaging Bridge",
+  "path": "$TARGET_HOME/.local/bin/han-spotify-bridge-host",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://fiodbbhllgnhclgnicidlmpgffagkahi/"
+  ]
+}
+EOF
+  echo "    wrote NativeMessagingHosts/com.han.spotify_bridge.json"
+fi
+
 if [[ -f "$DOTFILES/config/starship.toml" ]]; then
   link_with_backup "$DOTFILES/config/starship.toml" "$TARGET_HOME/.config/starship.toml"
   echo "    linked starship.toml"
@@ -161,8 +179,11 @@ if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; the
     echo "    Hyprland config reloaded."
   fi
   if command -v omarchy-restart-shell >/dev/null 2>&1; then
-    omarchy-restart-shell >/dev/null 2>&1 || true
-    echo "    Omarchy shell reloaded."
+    if omarchy-restart-shell >/dev/null 2>&1; then
+      echo "    Omarchy shell reloaded."
+    else
+      echo "    Omarchy shell restart skipped (session locked — run 'omarchy-restart-shell' after unlocking)."
+    fi
   fi
 fi
 

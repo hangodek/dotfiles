@@ -133,7 +133,7 @@ BarWidget {
     root.errorBanner = ""
     root.statusBanner = bannerText || ""
     helperProc.stdoutBuffer = ""
-    helperProc.command = ["python3", root.helperPath].concat(argv)
+    helperProc.command = ["python3", "-S", root.helperPath].concat(argv)
     helperProc.running = true
   }
 
@@ -205,6 +205,7 @@ BarWidget {
       "--title=Antigravity",
       "--",
       "python3",
+      "-S",
       root.helperPath
     ]
     if (reauthEmail && reauthEmail !== "") {
@@ -232,7 +233,7 @@ BarWidget {
     }
 
     if (data.pendingRestart) {
-      Util.execArgv(["python3", root.helperPath, "restart-worker", "--pending-file"])
+      Util.execArgv(["python3", "-S", root.helperPath, "restart-worker", "--pending-file"])
     }
   }
 
@@ -434,6 +435,7 @@ BarWidget {
 
       // ---------- Saved Accounts List ----------
       Flickable {
+        id: accountsScroll
         visible: root.accountList.length > 0
         width: parent.width
         height: Math.min(accountsColumn.implicitHeight, Style.space(320))
@@ -441,6 +443,8 @@ BarWidget {
         contentHeight: accountsColumn.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+
+        SmoothWheel { flickable: accountsScroll }
 
         Column {
           id: accountsColumn

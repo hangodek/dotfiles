@@ -64,6 +64,21 @@ BarWidget {
   property string lastPreAlertKey: ""
   property string lastAdzanAlertKey: ""
   property bool wasOnline: false
+  property bool sleeping: false
+  property bool lidClosed: false
+  property double clockTimeMs: Date.now()
+  property double lastWallMs: 0
+
+  readonly property bool hasExternalMonitor: {
+    var screens = Quickshell.screens
+    if (!screens) return false
+    for (var i = 0; i < screens.length; i++) {
+      var nm = String((screens[i] && screens[i].name) || "")
+      if (nm && nm.toLowerCase().indexOf("edp") !== 0) return true
+    }
+    return false
+  }
+  readonly property bool darkLidClosed: root.lidClosed && !root.hasExternalMonitor
 
   readonly property bool showCountdown: setting("showCountdown", true) !== false
   readonly property bool autoDetectCity: setting("autoDetectCity", true) !== false
@@ -327,7 +342,7 @@ BarWidget {
     var nextJob = root.writeQueue.shift()
     fileWriteProc.command = [
       "sh", "-c",
-      "mkdir -p \"$(dirname \"$1\")\" && printf '%s' \"$2\" > \"$1\"",
+      "mkdir -p \"$(dirname \"$1\")\" && tmp=\"$1.tmp.$$\" && printf '%s' \"$2\" > \"$tmp\" && mv -f \"$tmp\" \"$1\"",
       "sh", nextJob.path, nextJob.json
     ]
     fileWriteProc.running = true
@@ -409,12 +424,19 @@ BarWidget {
       minPrayerMinutes: root.minPrayerMinutes,
       audioPlaying: root.audioPlaying
     })
+    if (ev.expiredKey) {
+      var nextExpiredMap = {}
+      for (var ek in root.resolvedKeys) nextExpiredMap[ek] = root.resolvedKeys[ek]
+      nextExpiredMap[ev.expiredKey] = "expired"
+      root.resolvedKeys = nextExpiredMap
+      saveResolvedState()
+    }
     if (ev.locked && !prevLocked && ev.activeLock) {
       root.popupOpen = false
       root.searchingCity = false
       root.activeHadith = HadithLib.pickHadith(ev.activeLock.id, root.lockHadithSeed)
       root.lockHadithSeed += 1
-      if (!ev.activeLock.isTest && root.pauseMediaOnLock) {
+      if (!ev.activeLock.isTest && root.pauseMediaOnLock && !root.sleeping && !root.darkLidClosed) {
         pauseActiveMedia()
       }
       publishLockStatus(true)
@@ -554,8 +576,14 @@ BarWidget {
     }
 
     var now = new Date()
-    rebuildScheduleFor(now)
     var nowMs = now.getTime()
+    if (root.lastWallMs > 0 && Math.abs(nowMs - root.lastWallMs) > Math.max(90000, tickTimer.interval + 20000)) {
+      if (root.audioPlaying) stopAudio()
+    }
+    root.lastWallMs = nowMs
+    root.clockTimeMs = nowMs
+
+    rebuildScheduleFor(now)
     var dateKey = MathLib.dateKeyFor(now)
     var stateObj = MathLib.evaluateScheduleEntries(
       nowMs,
@@ -577,7 +605,7 @@ BarWidget {
           root.lastAdzanAlertKey = adzanKey
           var pName = prayerDisplayName(adzanWindowActive.id)
           var cityName = root.displayCity || ""
-          var willPlayAudio = root.audioEnabled && (!root.respectDnd || !isDndActive())
+          var willPlayAudio = root.audioEnabled && !root.sleeping && !root.darkLidClosed && (!root.respectDnd || !isDndActive())
           if (willPlayAudio) playAdzanAudio(root.audioStyle)
           if (root.notifyOnAdzan) {
             sendNotification(
@@ -617,7 +645,7 @@ BarWidget {
   }
 
   function scheduleNextTick(nowDate) {
-    if (root.isPreviewMode || (!root.activeLocation.valid && !(root.lockEval && root.lockEval.locked))) {
+    if (root.isPreviewMode || root.sleeping || (!root.activeLocation.valid && !(root.lockEval && root.lockEval.locked))) {
       tickTimer.stop()
       return
     }
@@ -704,6 +732,22 @@ BarWidget {
     return MathLib.neutralizeMarkup(lines.join("\n"))
   }
 
+  function statusJson() {
+    return JSON.stringify({
+      hasLocation: root.hasLocation,
+      city: root.displayCity,
+      nextPrayer: root.nextPrayerId,
+      remainingSec: root.remainingSec,
+      locked: !!(root.lockEval && root.lockEval.locked),
+      canConfirm: !!(root.lockEval && root.lockEval.canConfirm),
+      adzanArrived: !!(root.lockEval && root.lockEval.adzanArrived),
+      audioPlaying: root.audioPlaying,
+      sleeping: root.sleeping,
+      lidClosed: root.lidClosed,
+      darkLidClosed: root.darkLidClosed
+    })
+  }
+
   function initStartup() {
     if (root.startupInitDone) return
     root.startupInitDone = true
@@ -714,6 +758,8 @@ BarWidget {
     cachedLocationFile.reload()
     weatherLocationFile.reload()
     lockStateFile.reload()
+    lidInitProc.running = true
+    sleepMonitorProc.running = true
     wasOnline = Networking.connectivity === NetworkConnectivity.Full
     if (root.autoDetectCity) startupGeoTimer.restart()
   }
@@ -748,7 +794,10 @@ BarWidget {
 
   onBarChanged: if (root.bar) root.initStartup()
   Component.onCompleted: root.initStartup()
-  Component.onDestruction: root.stopAudio()
+  Component.onDestruction: {
+    root.stopAudio()
+    sleepMonitorProc.running = false
+  }
 
   FileView {
     id: cachedLocationFile
@@ -874,6 +923,56 @@ BarWidget {
     onTriggered: root.requestCitySearch()
   }
 
+  Connections {
+    target: Quickshell
+    function onScreensChanged() {
+      if (!root.isPreviewMode && root.hasLocation) {
+        root.updateNow(true)
+      }
+    }
+  }
+
+  Process {
+    id: lidInitProc
+    command: ["busctl", "--timeout=2", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "LidClosed"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var out = String(text || "").trim()
+        root.lidClosed = out === "b true"
+      }
+    }
+  }
+
+  Process {
+    id: sleepMonitorProc
+    command: ["stdbuf", "-oL", "gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1", "--object-path", "/org/freedesktop/login1"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var s = String(line || "")
+        if (s.indexOf("PrepareForSleep (true") !== -1) {
+          root.sleeping = true
+          root.stopAudio()
+          root.close()
+        } else if (s.indexOf("PrepareForSleep (false") !== -1) {
+          root.sleeping = false
+          if (!root.isPreviewMode) root.updateNow(true)
+        } else if (s.indexOf("LidClosed") !== -1) {
+          if (s.indexOf("<true>") !== -1) {
+            root.lidClosed = true
+            if (root.darkLidClosed) {
+              root.stopAudio()
+              root.close()
+            }
+          } else if (s.indexOf("<false>") !== -1) {
+            root.lidClosed = false
+            if (!root.isPreviewMode) root.updateNow(true)
+          }
+        }
+      }
+    }
+  }
+
   ShellIpc {
     target: "han.adzan"
     function stopAudio(): void { root.stopAudio() }
@@ -885,6 +984,7 @@ BarWidget {
     function open(): void { if (!root.popupOpen) root.togglePopup() }
     function close(): void { root.close() }
     function toggle(): void { root.togglePopup() }
+    function status(): string { return root.statusJson() }
   }
 
   LockOverlay {
@@ -898,6 +998,7 @@ BarWidget {
     cityName: root.displayCity
     preRemainingSec: root.lockEval ? root.lockEval.preRemainingSec : 0
     unlockRemainingSec: root.lockEval ? root.lockEval.unlockRemainingSec : 0
+    currentTimeMs: root.clockTimeMs
     hadith: root.activeHadith
     strings: strings
     fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -946,7 +1047,7 @@ BarWidget {
       interactive: contentHeight > height
       boundsBehavior: Flickable.StopAtBounds
 
-      WheelScroll { flickable: cardScroll }
+      SmoothWheel { flickable: cardScroll }
 
       Column {
         id: cardColumn

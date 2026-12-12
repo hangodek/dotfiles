@@ -510,10 +510,31 @@ function evaluateLockState(nowMs, candidateEntries, activeLock, resolvedKeys, op
 
   var current = activeLock && activeLock.key ? activeLock : null;
   var newlyTriggered = false;
+  var expiredKey = "";
 
   if (current) {
     if (!current.isTest && (!lockEnabled || resolved[current.key])) {
       current = null;
+    } else if (!current.isTest) {
+      var maxHoldMin = Math.max(90, minPrayerMin + 75);
+      var staleExpireMs = current.epochMs + maxHoldMin * 60000;
+      var superseded = false;
+      if (Array.isArray(candidateEntries)) {
+        for (var s = 0; s < candidateEntries.length; s++) {
+          var cand = candidateEntries[s];
+          if (!cand || !cand.isAdzan) continue;
+          var cKey = (cand.dateKey || "") + ":" + cand.id;
+          if (cKey === current.key || resolved[cKey]) continue;
+          if (cand.epochMs > current.epochMs && now >= (cand.epochMs - preLockMin * 60000)) {
+            superseded = true;
+            break;
+          }
+        }
+      }
+      if (now > staleExpireMs || superseded) {
+        expiredKey = current.key;
+        current = null;
+      }
     }
   }
 
@@ -545,6 +566,7 @@ function evaluateLockState(nowMs, candidateEntries, activeLock, resolvedKeys, op
     return {
       locked: false,
       newlyTriggered: false,
+      expiredKey: expiredKey,
       activeLock: null,
       adzanArrived: false,
       preRemainingSec: 0,
@@ -562,6 +584,7 @@ function evaluateLockState(nowMs, candidateEntries, activeLock, resolvedKeys, op
   return {
     locked: true,
     newlyTriggered: newlyTriggered,
+    expiredKey: expiredKey,
     activeLock: current,
     adzanArrived: adzanArrived,
     preRemainingSec: preRemainingSec,

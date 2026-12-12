@@ -67,14 +67,18 @@ function normalizeConfig(opts) {
   var microDurSec = Math.max(10, Math.min(180, Number(o.microDurationSeconds !== undefined ? o.microDurationSeconds : 25) || 25));
   var longIntMin = Math.max(microIntMin, Math.min(180, Number(o.longIntervalMinutes !== undefined ? o.longIntervalMinutes : 50) || 50));
   var longDurSec = Math.max(60, Math.min(1800, Number(o.longDurationSeconds !== undefined ? o.longDurationSeconds : 600) || 600));
-  var idleMin = Math.max(0, Math.min(30, Number(o.idleResetMinutes !== undefined ? o.idleResetMinutes : 3) || 0));
+  var rawIdle = o.idleResetMinutes !== undefined ? Number(o.idleResetMinutes) : 5;
+  var idleMin = Math.max(0, Math.min(30, isFinite(rawIdle) ? rawIdle : 5));
+  var idleResetSec = idleMin * 60;
+  var longResetSec = idleMin > 0 ? Math.max(idleResetSec, longDurSec) : 0;
   return {
     enabled: o.enabled !== false,
     microIntervalSec: microIntMin * 60,
     microDurationSec: microDurSec,
     longIntervalSec: longIntMin * 60,
     longDurationSec: longDurSec,
-    idleResetSec: idleMin * 60,
+    idleResetSec: idleResetSec,
+    longResetSec: longResetSec,
     deferNearPrayer: o.deferNearPrayer !== false
   };
 }
@@ -119,7 +123,8 @@ function finishActiveBreakState(state) {
     microElapsedSec: 0,
     longElapsedSec: wasLong ? 0 : Math.max(0, state.longElapsedSec || 0),
     activeBreak: null,
-    pausedUntilMs: state.pausedUntilMs || 0
+    pausedUntilMs: state.pausedUntilMs || 0,
+    awaySinceMs: 0
   };
 }
 
@@ -130,6 +135,7 @@ function startBreakState(state, breakType, nowMs, cfg, isPreview) {
     microElapsedSec: state.microElapsedSec || 0,
     longElapsedSec: state.longElapsedSec || 0,
     pausedUntilMs: 0,
+    awaySinceMs: 0,
     activeBreak: {
       type: breakType === "long" ? "long" : "micro",
       durationSec: durationSec,
@@ -140,7 +146,7 @@ function startBreakState(state, breakType, nowMs, cfg, isPreview) {
   };
 }
 
-// Pure transition engine for periodic break scheduling and smart idle resets.
+// Pure transition engine for periodic break scheduling, sleep/lid pause, and two-tier idle resets.
 function stepState(prevState, nowMs, deltaSec, context, opts) {
   var cfg = normalizeConfig(opts);
   var ctx = context || {};
@@ -148,7 +154,8 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
     microElapsedSec: Math.max(0, Number(prevState && prevState.microElapsedSec) || 0),
     longElapsedSec: Math.max(0, Number(prevState && prevState.longElapsedSec) || 0),
     activeBreak: (prevState && prevState.activeBreak) ? prevState.activeBreak : null,
-    pausedUntilMs: Number(prevState && prevState.pausedUntilMs) || 0
+    pausedUntilMs: Number(prevState && prevState.pausedUntilMs) || 0,
+    awaySinceMs: Math.max(0, Number(prevState && prevState.awaySinceMs) || 0)
   };
 
   var delta = Math.max(0, Number(deltaSec) || 0);
@@ -160,7 +167,7 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
     st.pausedUntilMs = 0;
   }
 
-  // Handle active break countdown first.
+  // Handle active break countdown first (wall-clock endsAtMs completes naturally across sleep/lid close).
   if (st.activeBreak) {
     var remSec = Math.max(0, Math.ceil((st.activeBreak.endsAtMs - nowMs) / 1000));
     if (ctx.prayerLockActive && !st.activeBreak.isPreview) {
@@ -201,27 +208,65 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
     }
   }
 
-  // Detect sleep/suspend gap or held lock screen exceeding idle reset threshold.
-  if (cfg.idleResetSec > 0 && (delta >= cfg.idleResetSec || ctx.lockHeldSec >= cfg.idleResetSec)) {
-    st.microElapsedSec = 0;
-    st.longElapsedSec = 0;
-    idleReset = true;
+  var isAway = !!(ctx.userIdle || ctx.sysLocked || ctx.sleeping || ctx.darkLidClosed);
+  var sleepGap = delta >= 15;
+  var ctxAwaySince = Number(ctx.awaySinceMs || 0);
+  var lockHeldSec = Math.max(0, Number(ctx.lockHeldSec) || 0);
+
+  // Track wall-clock away window across suspend, lid closure, idle, or screen lock.
+  if (isAway || sleepGap) {
+    if (st.awaySinceMs <= 0) {
+      if (ctxAwaySince > 0) st.awaySinceMs = ctxAwaySince;
+      else if (lockHeldSec > 0) st.awaySinceMs = Math.max(0, nowMs - lockHeldSec * 1000);
+      else if (sleepGap) st.awaySinceMs = Math.max(0, nowMs - delta * 1000);
+      else st.awaySinceMs = nowMs;
+    } else if (ctxAwaySince > 0 && ctxAwaySince < st.awaySinceMs) {
+      st.awaySinceMs = ctxAwaySince;
+    }
+
+    var awaySec = Math.max(0, (nowMs - st.awaySinceMs) / 1000.0);
+    if (cfg.idleResetSec > 0 && awaySec >= cfg.idleResetSec) {
+      if (st.microElapsedSec > 0) idleReset = true;
+      st.microElapsedSec = 0;
+    }
+    if (cfg.longResetSec > 0 && awaySec >= cfg.longResetSec) {
+      st.longElapsedSec = 0;
+    }
+
+    // If only a sleep gap was observed and device is now awake/active, clear away marker cleanly.
+    if (!isAway) {
+      st.awaySinceMs = 0;
+    }
+
     return {
       state: st,
-      idleReset: true,
+      idleReset: idleReset,
       triggeredBreak: null,
       finishedBreak: finishedBreak,
       breakRemainingSec: 0,
       deferredByPrayer: false,
       next: computeNextInfo(st, cfg)
     };
+  }
+
+  // User just returned from an away period: apply final wall-clock reset check before resuming.
+  if (st.awaySinceMs > 0) {
+    var totalAwaySec = Math.max(0, (nowMs - st.awaySinceMs) / 1000.0);
+    if (cfg.idleResetSec > 0 && totalAwaySec >= cfg.idleResetSec) {
+      if (st.microElapsedSec > 0) idleReset = true;
+      st.microElapsedSec = 0;
+    }
+    if (cfg.longResetSec > 0 && totalAwaySec >= cfg.longResetSec) {
+      st.longElapsedSec = 0;
+    }
+    st.awaySinceMs = 0;
   }
 
   var isManuallyPaused = st.pausedUntilMs > nowMs;
-  if (!cfg.enabled || isManuallyPaused || ctx.userIdle || ctx.prayerLockActive) {
+  if (!cfg.enabled || isManuallyPaused || ctx.prayerLockActive) {
     return {
       state: st,
-      idleReset: false,
+      idleReset: idleReset,
       triggeredBreak: null,
       finishedBreak: finishedBreak,
       breakRemainingSec: 0,
@@ -230,7 +275,6 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
     };
   }
 
-  // Clamp individual tick deltas so small timer jitter never over-counts.
   var workStep = Math.min(delta, 15);
   st.microElapsedSec += workStep;
   st.longElapsedSec += workStep;
@@ -269,4 +313,48 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
     deferredByPrayer: deferredByPrayer,
     next: computeNextInfo(st, cfg)
   };
+}
+
+function reconcilePersistedState(savedObj, nowMs, opts) {
+  var cfg = normalizeConfig(opts);
+  if (!savedObj || typeof savedObj !== "object") {
+    return {
+      state: { microElapsedSec: 0, longElapsedSec: 0, activeBreak: null, pausedUntilMs: 0, awaySinceMs: 0 },
+      breakRemainingSec: 0,
+      next: computeNextInfo({ microElapsedSec: 0, longElapsedSec: 0 }, cfg)
+    };
+  }
+  var savedAt = Number(savedObj.savedAtMs || 0);
+  var base = {
+    microElapsedSec: Math.max(0, Math.min(cfg.microIntervalSec + 60, Number(savedObj.microElapsedSec) || 0)),
+    longElapsedSec: Math.max(0, Math.min(cfg.longIntervalSec + 60, Number(savedObj.longElapsedSec) || 0)),
+    activeBreak: (savedObj.activeBreak && typeof savedObj.activeBreak === "object" && Number(savedObj.activeBreak.endsAtMs) > 0)
+      ? savedObj.activeBreak
+      : null,
+    pausedUntilMs: Math.max(0, Number(savedObj.pausedUntilMs) || 0),
+    awaySinceMs: Math.max(0, Number(savedObj.awaySinceMs) || 0)
+  };
+  if (!(savedAt > 0) || nowMs < savedAt) {
+    base.activeBreak = null;
+    base.awaySinceMs = 0;
+    return {
+      state: base,
+      breakRemainingSec: 0,
+      next: computeNextInfo(base, cfg)
+    };
+  }
+  var gapSec = Math.max(0, (nowMs - savedAt) / 1000.0);
+  if (gapSec < 15 && !base.activeBreak) {
+    base.awaySinceMs = 0;
+    return {
+      state: base,
+      breakRemainingSec: 0,
+      next: computeNextInfo(base, cfg)
+    };
+  }
+  var res = stepState(base, nowMs, gapSec, {
+    awaySinceMs: base.awaySinceMs > 0 ? base.awaySinceMs : savedAt
+  }, opts);
+  res.state.awaySinceMs = 0;
+  return res;
 }
