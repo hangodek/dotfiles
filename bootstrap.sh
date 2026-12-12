@@ -63,6 +63,11 @@ if [[ -f "$DOTFILES/config/foot/foot.ini" ]]; then
   echo "    linked foot/foot.ini"
 fi
 
+if [[ -f "$DOTFILES/config/chrome/chrome-flags.conf" ]]; then
+  link_with_backup "$DOTFILES/config/chrome/chrome-flags.conf" "$TARGET_HOME/.config/chrome-flags.conf"
+  echo "    linked chrome-flags.conf"
+fi
+
 if [[ -f "$DOTFILES/config/starship.toml" ]]; then
   link_with_backup "$DOTFILES/config/starship.toml" "$TARGET_HOME/.config/starship.toml"
   echo "    linked starship.toml"

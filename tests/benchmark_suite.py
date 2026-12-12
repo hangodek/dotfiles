@@ -26,6 +26,7 @@ def main():
         ("config/omarchy/shell.json", ".config/omarchy/shell.json"),
         ("config/omarchy/extensions/omarchy-menu.jsonc", ".config/omarchy/extensions/omarchy-menu.jsonc"),
         ("config/foot/foot.ini", ".config/foot/foot.ini"),
+        ("config/chrome/chrome-flags.conf", ".config/chrome-flags.conf"),
         ("config/starship.toml", ".config/starship.toml"),
         ("config/git/config", ".config/git/config"),
         ("config/bash/aliases.sh", ".bash_aliases"),

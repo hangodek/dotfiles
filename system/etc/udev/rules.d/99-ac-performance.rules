@@ -1,0 +1,4 @@
+# Switch CPU governor, NVMe queue/APST latency, and PCIe ASPM policy
+# between maximum AC performance and Omarchy battery defaults.
+ACTION=="add|change", SUBSYSTEM=="power_supply", ENV{POWER_SUPPLY_TYPE}=="Mains", RUN+="/usr/local/bin/han-power-tuning"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme[0-9]*", RUN+="/usr/local/bin/han-power-tuning"

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Detect AC adapter online status across all Mains power supplies.
+ac_online=0
+for ps in /sys/class/power_supply/*; do
+  [[ -r "$ps/type" && -r "$ps/online" ]] || continue
+  if [[ $(<"$ps/type") == "Mains" && $(<"$ps/online") == "1" ]]; then
+    ac_online=1
+    break
+  fi
+done
+
+if (( ac_online == 1 )); then
+  gov="performance"
+  nvme_sched="none"
+  nvme_iostats="0"
+  nvme_pm_qos="0"
+  aspm_policy="performance"
+else
+  gov="powersave"
+  nvme_sched="kyber"
+  nvme_iostats="1"
+  nvme_pm_qos="15000"
+  aspm_policy="default"
+fi
+
+for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+  [[ -w "$f" ]] && printf '%s' "$gov" > "$f" || true
+done
+
+for d in /sys/block/nvme*; do
+  [[ -d "$d" ]] || continue
+  [[ -w "$d/queue/scheduler" ]] && printf '%s' "$nvme_sched" > "$d/queue/scheduler" || true
+  [[ -w "$d/queue/iostats" ]] && printf '%s' "$nvme_iostats" > "$d/queue/iostats" || true
+  [[ -w "$d/device/power/pm_qos_latency_tolerance_us" ]] && printf '%s' "$nvme_pm_qos" > "$d/device/power/pm_qos_latency_tolerance_us" || true
+done
+
+if [[ -w /sys/module/pcie_aspm/parameters/policy ]]; then
+  printf '%s' "$aspm_policy" > /sys/module/pcie_aspm/parameters/policy || true
+fi
