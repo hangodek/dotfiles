@@ -30,7 +30,10 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an 
 Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept separate from `bootstrap.sh` so user-space restore needs no root):
 - **Kernel & GPU (`limine-entry-tool.d/`, `mkinitcpio.conf.d/`)**: Prioritizes `linux-cachyos-bore-lto` (`x86-64-v4`, Clang ThinLTO, BORE, 1000Hz) alongside `linux-omarchy` fallback, loads `xe` DRM driver in initramfs for Tiger Lake Iris Xe (`i915.force_probe=!9a49 xe.force_probe=9a49 xe.enable_psr=0`), and applies `mitigations=off audit=0 nowatchdog`.
 - **Storage & Network (`apply-system-tuning.sh`, `modprobe.d/99-bbr3.conf`, `sysctl.d/99-zz-bbr3.conf`)**: Adds `no-write-workqueue` alongside `no-read-workqueue` for LUKS NVMe encryption, loads `tcp_bbr3` via modprobe with fallback to `tcp_bbr`, and selects `net.ipv4.tcp_congestion_control = bbr3` on CachyOS kernels while keeping `bbr` on `linux-omarchy`.
-- **AC vs Battery Udev Tuning (`udev/rules.d/99-ac-performance.rules`, `han-power-tuning`)**: Switches automatically on charger plug/unplug between max AC performance (`scaling_governor=performance`, NVMe `scheduler=none`, `iostats=0`, `pm_qos=0`, `pcie_aspm=performance`) and Omarchy battery defaults (`powersave`, `kyber`, `iostats=1`, `pm_qos=15000`, `pcie_aspm=default`).
+- **AC/Battery & Power-Saver Hardware Tuning (`udev/rules.d/99-ac-performance.rules`, `systemd/system/han-power-profile-watcher.service`, `NetworkManager/dispatcher.d/99-han-power-tuning`, `han-power-tuning`, `han-power-profile-watcher`)**: Watches `power-profiles-daemon`, `logind` wake events, AC/battery udev events, and NetworkManager link-up events. Keeps `xe.enable_psr=0` and Hyprland animations/blur untouched, deauthorizes and auto-suspends the unused internal Sierra Wireless EM7430 LTE modem (`1199:9071`) across all modes, and switches between:
+  - **Super `power-saver`** (active whenever `power-saver` is selected): CPU `powersave` + `no_turbo=1` + `hwp_dynamic_boost=0`, `xe` GPU `power_profile=power_saving` + `min_freq=rpn_freq` (100 MHz), NVMe `kyber` + `pm_qos=100000` (PS4 APST), `pcie_aspm=powersupersave`, PCI runtime PM `auto` on idle endpoints (SD reader, unplugged Ethernet, DPTF/GNA/ISH/telemetry/CSME), Wi-Fi `power_save on`, and `snd_hda_intel` `power_save=1`.
+  - **Battery `balanced` / `performance`**: keeps Omarchy battery defaults (`powersave`, Turbo enabled, `xe` `base` / 600 MHz `rpe_freq`, `kyber`, `pm_qos=15000`, `pcie_aspm=default`, Wi-Fi `power_save off`).
+  - **AC (`balanced` / `performance`)**: `powersave` (active HWP, or `performance` on non-active drivers), Turbo enabled, `xe` `base`, NVMe `none` / `iostats=0` / `pm_qos=0`, `pcie_aspm=performance`, Wi-Fi `power_save off`.
 - **Process Prioritization (`ananicy-cpp` + `cachyos-ananicy-rules`)**: Enabled automatically when installed to prioritize foreground compositor/browser/audio workloads over background tasks.
 
 ---
@@ -162,6 +165,8 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 └── system/
     ├── apply-system-tuning.sh                      # Opt-in root installer for kernel, LUKS, BBRv3, and AC udev tuning
     ├── etc/
+    │   ├── NetworkManager/dispatcher.d/
+    │   │   └── 99-han-power-tuning                 # Re-apply Wi-Fi power_save and tuning on link up
     │   ├── limine-entry-tool.d/
     │   │   ├── 99-gpu-and-cpu-tuning.conf          # xe driver, xe.enable_psr=0, mitigations=off, audit=0, nowatchdog
     │   │   └── zz-cachyos-boot-order.conf          # Prioritize linux-cachyos-bore-lto in Limine
@@ -171,10 +176,13 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
     │   │   └── 99-bbr3.conf                        # Load tcp_bbr3 when available, fallback to tcp_bbr
     │   ├── sysctl.d/
     │   │   └── 99-zz-bbr3.conf                     # Set net.ipv4.tcp_congestion_control = bbr3
+    │   ├── systemd/system/
+    │   │   └── han-power-profile-watcher.service   # Watch power-profiles-daemon & wake events
     │   └── udev/rules.d/
-    │       └── 99-ac-performance.rules             # Trigger AC/battery hardware tuning on Mains/NVMe events
+    │       └── 99-ac-performance.rules             # Trigger power tuning on Mains/NVMe and disable LTE modem
     └── usr/local/bin/
-        └── han-power-tuning                        # Switch CPU governor, NVMe queue/APST, and PCIe ASPM by AC state
+        ├── han-power-profile-watcher               # D-Bus monitor daemon for power profile & wake changes
+        └── han-power-tuning                        # Switch CPU, Xe GPU, NVMe, ASPM, PCI, USB, Wi-Fi, and audio tuning
 ```
 
 ---

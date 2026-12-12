@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Re-apply Wi-Fi power_save and power tuning after NetworkManager brings up a link.
+if [[ "${2:-}" == "up" ]]; then
+  /usr/local/bin/han-power-tuning || true
+fi

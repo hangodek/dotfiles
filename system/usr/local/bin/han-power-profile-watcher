@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Apply initial hardware tuning once the daemon is reachable.
+/usr/local/bin/han-power-tuning || true
+
+while IFS= read -r line; do
+  if [[ $line == signal* && ( $line == *member=PropertiesChanged* || $line == *member=PrepareForSleep* ) ]]; then
+    /usr/local/bin/han-power-tuning || true
+  fi
+done < <(dbus-monitor --system \
+  "type='signal',sender='org.freedesktop.UPower.PowerProfiles',path='/org/freedesktop/UPower/PowerProfiles',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'" \
+  "type='signal',sender='org.freedesktop.login1',path='/org/freedesktop/login1',interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")
+
+echo "Power profile D-Bus monitor stopped" >&2
+exit 1

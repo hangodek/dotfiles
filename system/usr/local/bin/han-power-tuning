@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Serialize concurrent invocations from udev, D-Bus watcher, and NetworkManager.
+if mkdir -p /run/lock 2>/dev/null; then
+  exec 9>/run/lock/han-power-tuning.lock
+  flock -w 5 9 || true
+fi
+
+write_sysfs() {
+  local path=$1 val=$2
+  [[ -w "$path" ]] && printf '%s' "$val" > "$path" 2>/dev/null || true
+}
+
 # Detect AC adapter online status across all Mains power supplies.
 ac_online=0
 for ps in /sys/class/power_supply/*; do
@@ -11,31 +24,140 @@ for ps in /sys/class/power_supply/*; do
   fi
 done
 
-if (( ac_online == 1 )); then
-  gov="performance"
+# Query the active power-profiles-daemon profile cleanly without spawning Python.
+profile=""
+if command -v busctl >/dev/null 2>&1; then
+  if raw_prof=$(timeout 1 busctl --system get-property \
+      org.freedesktop.UPower.PowerProfiles \
+      /org/freedesktop/UPower/PowerProfiles \
+      org.freedesktop.UPower.PowerProfiles ActiveProfile 2>/dev/null); then
+    profile=${raw_prof#*\"}
+    profile=${profile%\"*}
+  fi
+fi
+
+case "$profile" in
+  power-saver|balanced|performance) ;;
+  *)
+    if (( ac_online == 1 )); then
+      profile="performance"
+    else
+      profile="balanced"
+    fi
+    ;;
+esac
+
+# Keep scaling_governor=powersave whenever intel_pstate is in active HWP mode
+# so power-profiles-daemon can always control EPP/EPB without EBUSY errors.
+pstate_status=""
+[[ -r /sys/devices/system/cpu/intel_pstate/status ]] && pstate_status=$(</sys/devices/system/cpu/intel_pstate/status)
+
+if [[ "$profile" == "power-saver" ]]; then
+  gov="powersave"
+  no_turbo="1"
+  hwp_dyn_boost="0"
+  xe_pp="power_saving"
+  xe_min_src="rpn_freq"
+  nvme_sched="kyber"
+  nvme_iostats="1"
+  nvme_pm_qos="100000"
+  aspm_policy="powersupersave"
+  pci_pm="auto"
+  wifi_ps="on"
+  audio_ps="1"
+elif (( ac_online == 1 )); then
+  if [[ "$pstate_status" == "active" || "$profile" != "performance" ]]; then
+    gov="powersave"
+  else
+    gov="performance"
+  fi
+  no_turbo="0"
+  hwp_dyn_boost="1"
+  xe_pp="base"
+  xe_min_src="rpe_freq"
   nvme_sched="none"
   nvme_iostats="0"
   nvme_pm_qos="0"
   aspm_policy="performance"
+  pci_pm="on"
+  wifi_ps="off"
+  audio_ps="10"
 else
   gov="powersave"
+  no_turbo="0"
+  hwp_dyn_boost="1"
+  xe_pp="base"
+  xe_min_src="rpe_freq"
   nvme_sched="kyber"
   nvme_iostats="1"
   nvme_pm_qos="15000"
   aspm_policy="default"
+  pci_pm="on"
+  wifi_ps="off"
+  audio_ps="10"
 fi
 
 for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
-  [[ -w "$f" ]] && printf '%s' "$gov" > "$f" || true
+  write_sysfs "$f" "$gov"
+done
+
+write_sysfs /sys/devices/system/cpu/intel_pstate/no_turbo "$no_turbo"
+write_sysfs /sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost "$hwp_dyn_boost"
+
+for freq_dir in /sys/class/drm/card*/device/tile*/gt*/freq0; do
+  [[ -d "$freq_dir" ]] || continue
+  write_sysfs "$freq_dir/power_profile" "$xe_pp"
+  if [[ -r "$freq_dir/$xe_min_src" ]]; then
+    min_val=$(<"$freq_dir/$xe_min_src")
+    write_sysfs "$freq_dir/min_freq" "$min_val"
+  fi
 done
 
 for d in /sys/block/nvme*; do
   [[ -d "$d" ]] || continue
-  [[ -w "$d/queue/scheduler" ]] && printf '%s' "$nvme_sched" > "$d/queue/scheduler" || true
-  [[ -w "$d/queue/iostats" ]] && printf '%s' "$nvme_iostats" > "$d/queue/iostats" || true
-  [[ -w "$d/device/power/pm_qos_latency_tolerance_us" ]] && printf '%s' "$nvme_pm_qos" > "$d/device/power/pm_qos_latency_tolerance_us" || true
+  write_sysfs "$d/queue/scheduler" "$nvme_sched"
+  write_sysfs "$d/queue/iostats" "$nvme_iostats"
+  write_sysfs "$d/device/power/pm_qos_latency_tolerance_us" "$nvme_pm_qos"
 done
 
-if [[ -w /sys/module/pcie_aspm/parameters/policy ]]; then
-  printf '%s' "$aspm_policy" > /sys/module/pcie_aspm/parameters/policy || true
+write_sysfs /sys/module/pcie_aspm/parameters/policy "$aspm_policy"
+
+# Safe idle PCI endpoints (thermal, GNA, telemetry, ISH, CSME KT, SD reader, unplugged Ethernet).
+for slot in 0000:00:04.0 0000:00:08.0 0000:00:0a.0 0000:00:12.0 0000:00:16.3 0000:58:00.0; do
+  write_sysfs "/sys/bus/pci/devices/$slot/power/control" "$pci_pm"
+done
+
+if [[ -d /sys/bus/pci/devices/0000:00:1f.6 ]]; then
+  eth_pm="$pci_pm"
+  for net_dir in /sys/bus/pci/devices/0000:00:1f.6/net/*; do
+    if [[ -r "$net_dir/carrier" && $(<"$net_dir/carrier") == "1" ]]; then
+      eth_pm="on"
+      break
+    fi
+  done
+  write_sysfs /sys/bus/pci/devices/0000:00:1f.6/power/control "$eth_pm"
 fi
+
+# Keep unused internal Sierra Wireless EM7430 LTE modem (1199:9071) disabled across all modes.
+for usb_dev in /sys/bus/usb/devices/*; do
+  [[ -r "$usb_dev/idVendor" && -r "$usb_dev/idProduct" ]] || continue
+  if [[ $(<"$usb_dev/idVendor") == "1199" && $(<"$usb_dev/idProduct") == "9071" ]]; then
+    if [[ -r "$usb_dev/authorized" && $(<"$usb_dev/authorized") != "0" ]]; then
+      write_sysfs "$usb_dev/authorized" "0"
+    fi
+    if [[ -r "$usb_dev/power/control" && $(<"$usb_dev/power/control") != "auto" ]]; then
+      write_sysfs "$usb_dev/power/control" "auto"
+    fi
+  fi
+done
+
+if command -v iw >/dev/null 2>&1; then
+  for net_dir in /sys/class/net/*; do
+    [[ -d "$net_dir/wireless" ]] || continue
+    iface=${net_dir##*/}
+    iw dev "$iface" set power_save "$wifi_ps" 2>/dev/null || true
+  done
+fi
+
+write_sysfs /sys/module/snd_hda_intel/parameters/power_save "$audio_ps"
+write_sysfs /sys/module/snd_hda_intel/parameters/power_save_controller "Y"
