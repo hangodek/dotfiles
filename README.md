@@ -7,15 +7,19 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an 
 ## What's Customized vs Omarchy 4.6 Defaults
 
 ### Kept from Omarchy 4.6 Defaults
-- **Audio Stack**: Stock PipeWire / WirePlumber (`48kHz`, `quantum 1024`) with optional user-space EasyEffects (`~/.local/share/easyeffects/`).
+- **Audio Stack**: Stock PipeWire / WirePlumber (`48kHz`, `quantum 1024`) layered with a user-space EasyEffects service (`config/easyeffects/` + `config/systemd/user/easyeffects.service`) that auto-loads a calibrated `Panasonic CF-FV1 MaxxAudio` DSP chain exclusively for internal laptop speakers and falls back to `Neutral` on headphones/external audio.
 - **Keyboard & Touchpad Gestures**: Preserves the system keyboard layout (`jp`) and Omarchy 4.6 default gestures.
 - **Monitor Scaling & Shell Layout**: Uses Omarchy 4.6's monitor panel (`monitors.lua`), `shell.json` schema (`dock`, `centerBegin`/`centerEnd`, `cities`, plugins), and stock `JetBrainsMono Nerd Font`.
 - **Window Focus & Tiling**: Uses Hyprland's native bindings (`Super + Arrows` focus, `Super + Shift + Arrows` swap, `Super + T` float, `Super + S` scratchpad).
 
 ### User-Space Overrides & Tools
 - **Smooth Pointer & Touchpad (`config/hypr/input.lua`)**: `numlock_by_default = false`, `sensitivity = 0.60`, `accel_profile = "adaptive"` for touchpad, `accel_profile = "flat"` for external USB mouse, `natural_scroll = true`, `clickfinger_behavior = true`, `tap_button_map = "lrm"`, `tap_to_click = true`, `tap_and_drag = true`, `disable_while_typing = false`, `drag_3fg = 0`.
-- **Look & Feel (`config/hypr/looknfeel.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, `cursor.no_warps = true`, and `special:scratchpad` workspace rule.
+- **Look & Feel (`config/hypr/looknfeel.lua`)**: Custom Bezier curves (`overshoot`, `smoothOut`, `snappy`), smooth `slide` workspace animations, `popin 88%` window animations, `rounding = 8`, `dim_inactive = true`, amber 3px maximized/fullscreen border, `cursor.no_warps = true`, `special:scratchpad` workspace rule, and Hyprland compositor blur layer rules (`han-adzan-overlay`, `han-break-overlay`).
 - **Full-Width Indicator Plugin (`config/omarchy/plugins/han.fullwidth/`)**: Native Quickshell `BarWidget` plugin shown in `centerBegin` whenever a window is maximized/full-width (`Super + E`), clickable to toggle.
+- **Prayer Times & Pre-Adzan Lock Plugin (`config/omarchy/plugins/han.adzan/`)**: Low-overhead offline astronomical prayer schedule and live bar countdown (`Kemenag RI`, `MUIS`, `MWL`, `Umm al-Qura`, `Egyptian`, `ISNA`) in `centerEnd` with auto city detection (`geo.omarchy.org` + Open-Meteo city search), Hijri calendar, pre-adzan desktop notifications, public-domain Opus adzan playback (`pw-play`), and an optional fullscreen blurred pre-adzan lock (`T-5m` lock -> unlockable at `T+5m` post-adzan after audio completes via `I have completed my prayer (Wallahi)`, with verified Sahih Bukhari/Muslim Hadiths, MPRIS auto-pause, and 1-click Emergency Dismiss).
+- **Screen Break Plugin (`config/omarchy/plugins/han.break/`)**: Two-tier ergonomic rest reminder in `centerBegin` (`20m / 25s` 20-20-20 eye break + `50m / 10m` long recovery break) with multi-monitor blurred lock overlay, MPRIS media auto-pause, Wayland `IdleMonitor` smart reset (`ext-idle-notify-v1` + sleep/lock detection), prayer-window coordination with `han.adzan`, and 1-click Emergency Exit.
+- **Antigravity Account Switcher Plugin (`config/omarchy/plugins/han.agy-accounts/`)**: Native Quickshell `BarWidget` + `PopupCard` plugin in the `right` bar section for one-click Antigravity (`agy`) multi-account switching backed by GNOME Keyring, showing 5h/weekly quota bars, custom labels, interactive `agy login` add-account flow, and automatic restart/resume of open `agy` sessions.
+- **System Monitor Plugin (`config/omarchy/plugins/han.system-monitor/`)**: Native Quickshell `Panel` (`KeyboardPanel`) dashboard in the `right` bar section (inspired by `harshith.system-monitor`, MIT) with fixed-width bar modes (`Adaptive`, `CPU`, `Memory`, `GPU`, `Temp`, `Power`, `Both`, `Icon`), Intel `xe` GPU busy % (`idle_residency_ms`) and clock telemetry alongside `amdgpu`, 2-minute Canvas sparklines, per-core strip, top CPU/RAM processes with two-step `SIGTERM`, AC/battery & `omarchy-powerprofiles-set` controls, x86 `hwmon` (`coretemp`, `nvme`, `iwlwifi`) discovery, ZRAM compression ratio, mirrored network throughput, and clickable local mount capacity rows.
 - **Keybindings (`config/hypr/bindings.lua` & `hyprland.lua`)**: Disables preinstalled webapp bindings (`omarchy_preinstalled_bindings = false`), binds `Super + E` for Maximize / Full Width, and tunes `Super + - / =` step resize (`±135` / `±90`).
 - **Google Chrome GPU Flags (`config/chrome/chrome-flags.conf`)**: Enables Wayland Ozone, `--enable-gpu-rasterization`, `--enable-zero-copy`, `--ignore-gpu-blocklist`, and VA-API zero-copy decode/encode (`AcceleratedVideoDecodeLinuxGL`, `AcceleratedVideoDecodeLinuxZeroCopyGL`, `AcceleratedVideoEncoder`).
 - **Foot Terminal (`config/foot/foot.ini`)**: Stock `JetBrainsMono Nerd Font:size=15` (calibrated for 2K display) with `resize-delay-ms=20` for fast tiling redraws.
@@ -63,12 +67,51 @@ Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept se
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc                  # Custom menu item (Turbo Downloader)
 │   │   └── plugins/
-│   │       └── han.fullwidth/                      # Native Quickshell bar widget for Super+E indicator
+│   │       ├── han.adzan/                          # Prayer countdown, adzan audio, and blurred pre-adzan lock overlay
+│   │       │   ├── manifest.json
+│   │       │   ├── BarWidget.qml
+│   │       │   ├── LockOverlay.qml
+│   │       │   ├── PrayerMath.js
+│   │       │   ├── Hadiths.js
+│   │       │   ├── assets/
+│   │       │   ├── i18n/
+│   │       │   └── tests/
+│   │       ├── han.agy-accounts/                   # Antigravity (agy) multi-account switcher & auto-resume plugin
+│   │       │   ├── manifest.json
+│   │       │   ├── BarWidget.qml
+│   │       │   ├── Model.js
+│   │       │   ├── agy_accounts.py
+│   │       │   ├── assets/
+│   │       │   ├── i18n/en.json
+│   │       │   └── tests/
+│   │       ├── han.break/                          # Two-tier eye/long break overlay with Wayland IdleMonitor reset
+│   │       │   ├── manifest.json
+│   │       │   ├── BarWidget.qml
+│   │       │   ├── BreakOverlay.qml
+│   │       │   ├── BreakLogic.js
+│   │       │   ├── i18n/
+│   │       │   └── tests/
+│   │       ├── han.fullwidth/                      # Native Quickshell bar widget for Super+E indicator
+│   │       │   ├── manifest.json
+│   │       │   ├── BarWidget.qml
+│   │       │   └── i18n/en.json
+│   │       └── han.system-monitor/                 # x86/Intel xe system monitor dashboard & bar widget
 │   │           ├── manifest.json
-│   │           ├── BarWidget.qml
-│   │           └── i18n/en.json
+│   │           ├── Panel.qml
+│   │           ├── Metrics.qml
+│   │           ├── Model.js
+│   │           ├── Sparkline.qml
+│   │           ├── discover-sensors.sh
+│   │           ├── top-procs.sh
+│   │           ├── i18n/en.json
+│   │           └── tests/
 │   ├── chrome/
 │   │   └── chrome-flags.conf                       # Wayland, GPU rasterization, zero-copy, VA-API flags
+│   ├── easyeffects/
+│   │   ├── autoload/output/                        # Speaker-only autoload mapping
+│   │   └── output/                                 # Panasonic CF-FV1 MaxxAudio and Neutral fallback presets
+│   ├── systemd/user/
+│   │   └── easyeffects.service                     # Graphical-session EasyEffects background service
 │   ├── foot/
 │   │   └── foot.ini                                # Stock JetBrainsMono font (size 15) with resize-delay-ms=20
 │   ├── bash/
@@ -111,6 +154,6 @@ bash ~/dotfiles/bootstrap.sh
 # Optional: apply system-level kernel, LUKS, BBRv3, and AC tuning
 sudo bash ~/dotfiles/system/apply-system-tuning.sh
 
-# Verify symlinks, Hyprland config, and bar plugin
+# Verify symlinks, Hyprland config, and plugins
 bash ~/dotfiles/tests/run-all-tests.sh
 ```

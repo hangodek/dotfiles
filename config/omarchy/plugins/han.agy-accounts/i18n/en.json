@@ -1,0 +1,38 @@
+{
+  "widget.signedOut": "Signed out",
+  "widget.tooltipActive": "Antigravity: %1 (%2)",
+  "widget.tooltipActiveNoTier": "Antigravity: %1",
+  "widget.tooltipSignedOut": "Antigravity: Not signed in",
+  "widget.tooltipHint": "Click to manage accounts · Right-click to switch",
+  "panel.title": "Antigravity",
+  "panel.accountsCount": {
+    "one": "%1 account",
+    "other": "%1 accounts"
+  },
+  "panel.noAccounts": "No saved accounts",
+  "panel.refreshTooltip": "Refresh active account quota",
+  "panel.addTooltip": "Add another Antigravity account",
+  "panel.emptyTitle": "No Antigravity account signed in",
+  "panel.emptyBody": "Sign in to save your first account here, then add more for one-click switching.",
+  "panel.signInButton": "Sign in to Antigravity",
+  "panel.quotaFiveHour": "5h %1%",
+  "panel.quotaWeekly": "7d %1%",
+  "panel.quotaSeparator": " · ",
+  "panel.renameTooltip": "Rename label",
+  "panel.reauthTooltip": "Re-authenticate account",
+  "panel.removeTooltip": "Forget saved account",
+  "panel.confirmRemoveTooltip": "Click again to confirm removing %1",
+  "panel.cancelTooltip": "Cancel",
+  "panel.saveTooltip": "Save label",
+  "panel.labelPlaceholder": "Account label",
+  "panel.switchingStatus": "Switching to %1...",
+  "panel.refreshingStatus": "Fetching live quota...",
+  "panel.addingStatus": "Complete sign-in in the terminal window...",
+  "panel.keyringUnavailable": "Secret Service keyring is unavailable.",
+  "panel.showLabel": "Show name in bar",
+  "panel.autoResumeLabel": "Auto-restart & resume open agy",
+  "panel.autoResumeHint": {
+    "one": "%1 open session will resume",
+    "other": "%1 open sessions will resume"
+  }
+}

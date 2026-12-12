@@ -63,7 +63,16 @@
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
 │   │   └── plugins/
-│   │       └── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
+│   │       ├── han.adzan/       # Prayer countdown, adzan audio, and blurred pre-adzan lock
+│   │       ├── han.agy-accounts/ # Antigravity (agy) account switcher & auto-resume plugin
+│   │       ├── han.break/       # Two-tier eye/long break overlay with Wayland IdleMonitor reset
+│   │       ├── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
+│   │       └── han.system-monitor/ # x86/Intel xe system monitor dashboard & bar widget
+│   ├── easyeffects/
+│   │   ├── autoload/output/     # Speaker-only autoload mapping
+│   │   └── output/              # Panasonic CF-FV1 MaxxAudio and Neutral fallback presets
+│   ├── systemd/user/
+│   │   └── easyeffects.service  # Graphical-session EasyEffects background service
 │   ├── foot/
 │   │   └── foot.ini             # Stock JetBrainsMono font with resize-delay-ms=20
 │   ├── bash/

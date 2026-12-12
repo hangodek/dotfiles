@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "id": "han.break",
+  "name": "Break Timer",
+  "version": "1.0.0",
+  "author": "han",
+  "description": "Two-tier screen break reminder (20-20-20 micro + 50m long) with blurred overlay, smart Wayland idle reset, and prayer schedule coordination",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Break Timer",
+    "description": "Periodic eye and posture break countdown with blurred overlay lock, smart idle reset, and emergency exit",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "centerBegin",
+    "defaults": {
+      "enabled": true,
+      "showBarCountdown": true,
+      "microIntervalMinutes": 20,
+      "microDurationSeconds": 25,
+      "longIntervalMinutes": 50,
+      "longDurationSeconds": 600,
+      "idleResetMinutes": 3,
+      "respectInhibitors": true,
+      "pauseMediaOnBreak": true,
+      "deferNearPrayer": true
+    },
+    "schema": [
+      {
+        "key": "enabled",
+        "type": "boolean",
+        "label": "Enable automatic break reminders",
+        "defaultValue": true
+      },
+      {
+        "key": "showBarCountdown",
+        "type": "boolean",
+        "label": "Show countdown text in bar",
+        "defaultValue": true
+      },
+      {
+        "key": "microIntervalMinutes",
+        "type": "number",
+        "label": "Micro-break interval in minutes (15, 20, 25, 30)",
+        "defaultValue": 20
+      },
+      {
+        "key": "microDurationSeconds",
+        "type": "number",
+        "label": "Micro-break length in seconds (20, 25, 30, 45)",
+        "defaultValue": 25
+      },
+      {
+        "key": "longIntervalMinutes",
+        "type": "number",
+        "label": "Long break interval in minutes (45, 50, 60, 75)",
+        "defaultValue": 50
+      },
+      {
+        "key": "longDurationSeconds",
+        "type": "number",
+        "label": "Long break length in seconds (300, 480, 600, 900)",
+        "defaultValue": 600
+      },
+      {
+        "key": "idleResetMinutes",
+        "type": "number",
+        "label": "Idle duration in minutes that resets timers (0, 2, 3, 5)",
+        "defaultValue": 3
+      },
+      {
+        "key": "respectInhibitors",
+        "type": "boolean",
+        "label": "Respect media/fullscreen idle inhibitors",
+        "defaultValue": true
+      },
+      {
+        "key": "pauseMediaOnBreak",
+        "type": "boolean",
+        "label": "Pause active media players when break overlay opens",
+        "defaultValue": true
+      },
+      {
+        "key": "deferNearPrayer",
+        "type": "boolean",
+        "label": "Defer breaks when adzan is within 10 minutes",
+        "defaultValue": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "han.adzan",
+  "name": "Prayer Times",
+  "version": "1.0.0",
+  "author": "han",
+  "description": "Prayer schedule with live countdown, auto city detection, and adzan audio alerts",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Prayer Times",
+    "description": "Display upcoming prayer countdown, daily schedule, city search, and optional adzan audio alerts",
+    "category": "Info",
+    "allowMultiple": false,
+    "defaultSection": "centerEnd",
+    "defaults": {
+      "showCountdown": true,
+      "autoDetectCity": true,
+      "customCity": "",
+      "customCountry": "",
+      "customLatitude": null,
+      "customLongitude": null,
+      "method": "kemenag",
+      "asrJuristic": "shafii",
+      "ihtiyatMinutes": 2,
+      "audioEnabled": true,
+      "audioStyle": "full",
+      "notifyOnAdzan": true,
+      "preReminderMinutes": 10,
+      "respectDnd": true,
+      "prayerLockEnabled": true,
+      "preLockMinutes": 5,
+      "minPrayerMinutes": 5,
+      "pauseMediaOnLock": true
+    },
+    "schema": [
+      {
+        "key": "showCountdown",
+        "type": "boolean",
+        "label": "Show next prayer countdown in bar",
+        "defaultValue": true
+      },
+      {
+        "key": "autoDetectCity",
+        "type": "boolean",
+        "label": "Automatically detect city from network",
+        "defaultValue": true
+      },
+      {
+        "key": "method",
+        "type": "string",
+        "label": "Calculation method (kemenag, muis, mwl, makkah, egypt, isna)",
+        "defaultValue": "kemenag"
+      },
+      {
+        "key": "audioEnabled",
+        "type": "boolean",
+        "label": "Play adzan audio when prayer time arrives",
+        "defaultValue": true
+      },
+      {
+        "key": "audioStyle",
+        "type": "string",
+        "label": "Audio alert length (full or short)",
+        "defaultValue": "full"
+      },
+      {
+        "key": "preReminderMinutes",
+        "type": "number",
+        "label": "Minutes before prayer for advance notification (0, 5, 10, 15)",
+        "defaultValue": 10
+      },
+      {
+        "key": "respectDnd",
+        "type": "boolean",
+        "label": "Mute adzan audio while Do Not Disturb is active",
+        "defaultValue": true
+      },
+      {
+        "key": "prayerLockEnabled",
+        "type": "boolean",
+        "label": "Lock screen with blur overlay before prayer time",
+        "defaultValue": true
+      },
+      {
+        "key": "preLockMinutes",
+        "type": "number",
+        "label": "Minutes before adzan to lock screen (0, 2, 5, 10)",
+        "defaultValue": 5
+      },
+      {
+        "key": "minPrayerMinutes",
+        "type": "number",
+        "label": "Minimum minutes after adzan before prayer unlock button activates (3, 5, 7, 10)",
+        "defaultValue": 5
+      },
+      {
+        "key": "pauseMediaOnLock",
+        "type": "boolean",
+        "label": "Pause active media players when prayer lock activates",
+        "defaultValue": true
+      }
+    ]
+  }
+}

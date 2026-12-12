@@ -4,9 +4,9 @@
     "layout": {
       "center": [
         {
-          "format": "dddd HH:mm",
-          "formatAlt": "d MMMM 'W'ww yyyy",
           "id": "omarchy.clock",
+          "format": "dddd HH:mm:ss",
+          "formatAlt": "d MMMM 'W'ww yyyy",
           "verticalFormat": "HH\n—\nmm"
         }
       ],
@@ -16,6 +16,9 @@
         },
         {
           "id": "han.fullwidth"
+        },
+        {
+          "id": "han.break"
         }
       ],
       "centerEnd": [
@@ -48,6 +51,15 @@
           "id": "omarchy.weather"
         },
         {
+          "id": "han.adzan",
+          "autoDetectCity": false,
+          "customCity": "Medan",
+          "customCountry": "ID",
+          "customLatitude": 3.58333,
+          "customLongitude": 98.66667,
+          "audioStyle": "full"
+        },
+        {
           "id": "omarchy.system-update"
         }
       ],
@@ -64,6 +76,10 @@
           "id": "omarchy.tray"
         },
         {
+          "id": "han.system-monitor",
+          "barMode": "Temp"
+        },
+        {
           "id": "omarchy.camera"
         },
         {
@@ -71,6 +87,9 @@
         },
         {
           "id": "omarchy.agents"
+        },
+        {
+          "id": "han.agy-accounts"
         },
         {
           "id": "omarchy.bluetooth"

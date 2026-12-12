@@ -57,6 +57,63 @@ if [[ -d "$DOTFILES/config/omarchy/plugins" ]]; then
   done
 fi
 
+if [[ -d "$DOTFILES/config/easyeffects" ]]; then
+  echo "--> Linking EasyEffects speaker presets and autoload profiles..."
+  mkdir -p "$TARGET_HOME/.local/share/easyeffects/output" "$TARGET_HOME/.local/share/easyeffects/autoload/output"
+  for f in "$DOTFILES/config/easyeffects/output/"*.json; do
+    if [[ -f $f ]]; then
+      base=$(basename "$f")
+      link_with_backup "$f" "$TARGET_HOME/.local/share/easyeffects/output/$base"
+      echo "    linked easyeffects/output/$base"
+    fi
+  done
+  for f in "$DOTFILES/config/easyeffects/autoload/output/"*.json; do
+    if [[ -f $f ]]; then
+      base=$(basename "$f")
+      link_with_backup "$f" "$TARGET_HOME/.local/share/easyeffects/autoload/output/$base"
+      echo "    linked easyeffects/autoload/output/$base"
+    fi
+  done
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$TARGET_HOME/.config/easyeffects/db/easyeffectsrc" <<'PY'
+import configparser, pathlib, sys
+rc = pathlib.Path(sys.argv[1])
+rc.parent.mkdir(parents=True, exist_ok=True)
+cp = configparser.RawConfigParser()
+cp.optionxform = str
+if rc.exists():
+    cp.read(rc)
+for sec in ("Window", "EffectsPipelines"):
+    if not cp.has_section(sec):
+        cp.add_section(sec)
+cp.set("Window", "enableServiceMode", "true")
+cp.set("Window", "noWindowAfterStarting", "true")
+cp.set("Window", "outputAutoloadingUsesFallback", "true")
+cp.set("Window", "outputAutoloadingFallbackPreset", "Neutral")
+cp.set("EffectsPipelines", "ignoreSystemNotifications", "false")
+with rc.open("w") as f:
+    cp.write(f, space_around_delimiters=False)
+PY
+    echo "    configured easyeffectsrc service and autoload fallback"
+  fi
+fi
+
+if [[ -d "$DOTFILES/config/systemd/user" ]]; then
+  echo "--> Linking and enabling user systemd services..."
+  mkdir -p "$TARGET_HOME/.config/systemd/user"
+  for u in "$DOTFILES/config/systemd/user/"*.service; do
+    if [[ -f $u ]]; then
+      base=$(basename "$u")
+      link_with_backup "$u" "$TARGET_HOME/.config/systemd/user/$base"
+      echo "    linked systemd/user/$base"
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+        systemctl --user enable "$base" >/dev/null 2>&1 || true
+      fi
+    fi
+  done
+fi
+
 echo "--> Linking terminal, prompt, git, and bash configs..."
 if [[ -f "$DOTFILES/config/foot/foot.ini" ]]; then
   link_with_backup "$DOTFILES/config/foot/foot.ini" "$TARGET_HOME/.config/foot/foot.ini"

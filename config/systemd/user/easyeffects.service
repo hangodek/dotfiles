@@ -1,0 +1,17 @@
+[Unit]
+Description=EasyEffects PipeWire Audio DSP Service
+After=graphical-session.target pipewire.service wireplumber.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionPathExists=/usr/bin/easyeffects
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/easyeffects --service-mode --hide-window
+Restart=on-failure
+RestartSec=2
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target

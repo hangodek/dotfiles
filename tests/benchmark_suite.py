@@ -30,6 +30,7 @@ def main():
         ("config/starship.toml", ".config/starship.toml"),
         ("config/git/config", ".config/git/config"),
         ("config/bash/aliases.sh", ".bash_aliases"),
+        ("config/systemd/user/easyeffects.service", ".config/systemd/user/easyeffects.service"),
         ("local/bin/omarchy-download", ".local/bin/omarchy-download"),
         ("local/bin/agyd", ".local/bin/agyd"),
         ("local/bin/oc", ".local/bin/oc"),
@@ -52,12 +53,63 @@ def main():
         print(f"{FAIL} hyprctl configerrors:\n{res.stdout}{res.stderr}")
         failures += 1
 
-    plugin_dir = os.path.join(HOME, ".config/omarchy/plugins/han.fullwidth")
-    p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
-    if p_res.returncode == 0:
-        print(f"{PASS} omarchy plugin validate han.fullwidth")
+    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break"):
+        plugin_dir = os.path.join(HOME, ".config/omarchy/plugins", plugin_name)
+        p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
+        if p_res.returncode == 0:
+            print(f"{PASS} omarchy plugin validate {plugin_name}")
+        else:
+            print(f"{FAIL} omarchy plugin validate {plugin_name}:\n{p_res.stdout}{p_res.stderr}")
+            failures += 1
+
+    agy_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.agy-accounts/tests")
+    py_test = subprocess.run(
+        ["python3", "-B", "-m", "unittest", "discover", "-s", agy_tests, "-v"],
+        capture_output=True,
+        text=True,
+    )
+    if py_test.returncode == 0:
+        print(f"{PASS} han.agy-accounts python unit tests")
     else:
-        print(f"{FAIL} omarchy plugin validate:\n{p_res.stdout}{p_res.stderr}")
+        print(f"{FAIL} han.agy-accounts python unit tests:\n{py_test.stdout}{py_test.stderr}")
+        failures += 1
+
+    js_test = subprocess.run(["node", os.path.join(agy_tests, "test_model.mjs")], capture_output=True, text=True)
+    if js_test.returncode == 0:
+        print(f"{PASS} han.agy-accounts Model.js & UI safety tests")
+    else:
+        print(f"{FAIL} han.agy-accounts Model.js tests:\n{js_test.stdout}{js_test.stderr}")
+        failures += 1
+
+    sysmon_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.system-monitor/tests")
+    sm_js = subprocess.run(["node", os.path.join(sysmon_tests, "test_model.mjs")], capture_output=True, text=True)
+    if sm_js.returncode == 0:
+        print(f"{PASS} han.system-monitor Model.js & UI safety tests")
+    else:
+        print(f"{FAIL} han.system-monitor Model.js tests:\n{sm_js.stdout}{sm_js.stderr}")
+        failures += 1
+
+    sm_sh = subprocess.run(["bash", os.path.join(sysmon_tests, "test_discovery.sh")], capture_output=True, text=True)
+    if sm_sh.returncode == 0:
+        print(f"{PASS} han.system-monitor sensor discovery & proc tests")
+    else:
+        print(f"{FAIL} han.system-monitor discovery tests:\n{sm_sh.stdout}{sm_sh.stderr}")
+        failures += 1
+
+    adzan_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.adzan/tests")
+    adzan_js = subprocess.run(["node", os.path.join(adzan_tests, "test_prayer_math.mjs")], capture_output=True, text=True)
+    if adzan_js.returncode == 0:
+        print(f"{PASS} han.adzan PrayerMath & UI safety tests")
+    else:
+        print(f"{FAIL} han.adzan PrayerMath tests:\n{adzan_js.stdout}{adzan_js.stderr}")
+        failures += 1
+
+    break_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.break/tests")
+    break_js = subprocess.run(["node", os.path.join(break_tests, "test_break_logic.mjs")], capture_output=True, text=True)
+    if break_js.returncode == 0:
+        print(f"{PASS} han.break BreakLogic & UI safety tests")
+    else:
+        print(f"{FAIL} han.break BreakLogic tests:\n{break_js.stdout}{break_js.stderr}")
         failures += 1
 
     sys.exit(1 if failures else 0)

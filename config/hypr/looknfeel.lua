@@ -72,3 +72,16 @@ o.window({ fullscreen = 1 }, {
   border_color = { colors = { "rgba(ffb74dee)", "rgba(ff7043ee)" }, angle = 45 },
   border_size = 3,
 })
+
+-- Compositor blur for fullscreen prayer and break overlays (zero screenshot overhead)
+hl.layer_rule({
+  match = { namespace = "^han-adzan-overlay$" },
+  blur = true,
+  ignore_alpha = 0.0,
+})
+
+hl.layer_rule({
+  match = { namespace = "^han-break-overlay$" },
+  blur = true,
+  ignore_alpha = 0.0,
+})

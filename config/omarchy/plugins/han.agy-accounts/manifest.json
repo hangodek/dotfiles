@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "han.agy-accounts",
+  "name": "Antigravity Accounts",
+  "version": "1.0.0",
+  "author": "han",
+  "description": "Switch between saved Antigravity (agy) accounts without logging out manually",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Antigravity Accounts",
+    "description": "View active Antigravity account, check quota limits, and switch or add accounts in one click",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showLabel": false,
+      "autoResumeSessions": true
+    },
+    "schema": [
+      {
+        "key": "showLabel",
+        "type": "boolean",
+        "label": "Show active account name in bar",
+        "defaultValue": false
+      },
+      {
+        "key": "autoResumeSessions",
+        "type": "boolean",
+        "label": "Automatically restart & resume open agy sessions when switching",
+        "defaultValue": true
+      }
+    ]
+  }
+}

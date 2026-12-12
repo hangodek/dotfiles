@@ -1,6 +1,5 @@
 import QtQuick
 import Quickshell.Hyprland
-import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -9,7 +8,19 @@ BarWidget {
   id: root
   moduleName: "han.fullwidth"
 
+  readonly property var activeToplevel: Hyprland.activeToplevel
+  readonly property var activeIpc: activeToplevel ? activeToplevel.lastIpcObject : null
   property bool isFullWidth: false
+
+  function syncFromToplevel() {
+    var ipc = root.activeIpc
+    root.isFullWidth = !!(ipc && Number(ipc.fullscreen || 0) > 0)
+  }
+
+  onActiveToplevelChanged: syncFromToplevel()
+  onActiveIpcChanged: syncFromToplevel()
+  onBarChanged: if (root.bar) syncFromToplevel()
+  Component.onCompleted: syncFromToplevel()
 
   visible: isFullWidth
   implicitWidth: button.implicitWidth
@@ -20,37 +31,6 @@ BarWidget {
     directory: Qt.resolvedUrl("i18n")
   }
 
-  function updateState() {
-    if (!root.bar) return
-    if (!probeProcess.running) {
-      probeBuffer = ""
-      probeProcess.running = true
-    }
-  }
-
-  property string probeBuffer: ""
-
-  Process {
-    id: probeProcess
-    command: ["hyprctl", "activewindow", "-j"]
-    stdout: SplitParser {
-      splitMarker: ""
-      onRead: function(chunk) {
-        root.probeBuffer += chunk
-      }
-    }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) return
-      try {
-        var parsed = JSON.parse(root.probeBuffer || "{}")
-        var fs = Number(parsed.fullscreen || 0)
-        root.isFullWidth = (fs > 0)
-      } catch (e) {
-        // Ignore transient empty output when no window is focused.
-      }
-    }
-  }
-
   Connections {
     target: Hyprland
     function onRawEvent(event) {
@@ -58,14 +38,11 @@ BarWidget {
       if (name === "fullscreen") {
         var val = parseInt(String(event.data || "0").trim(), 10)
         root.isFullWidth = (!isNaN(val) && val > 0)
-      } else if (name === "activewindow" || name === "activewindowv2" || name === "focusedmon" || name === "workspace") {
-        root.updateState()
+      } else if (name === "focusedmon" || name === "workspace") {
+        Hyprland.refreshToplevels()
       }
     }
   }
-
-  onBarChanged: root.updateState()
-  Component.onCompleted: root.updateState()
 
   WidgetButton {
     id: button
