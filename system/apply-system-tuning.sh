@@ -26,6 +26,7 @@ install_boot_file 644 "$SCRIPT_DIR/etc/mkinitcpio.conf.d/99-xe-module.conf" /etc
 install -Dm644 "$SCRIPT_DIR/etc/modprobe.d/99-bbr3.conf" /etc/modprobe.d/99-bbr3.conf
 install -Dm644 "$SCRIPT_DIR/etc/sysctl.d/99-zz-bbr3.conf" /etc/sysctl.d/99-zz-bbr3.conf
 install -Dm644 "$SCRIPT_DIR/etc/udev/rules.d/99-ac-performance.rules" /etc/udev/rules.d/99-ac-performance.rules
+install -Dm644 "$SCRIPT_DIR/etc/systemd/logind.conf.d/99-lid-suspend-override.conf" /etc/systemd/logind.conf.d/99-lid-suspend-override.conf
 install -Dm644 "$SCRIPT_DIR/etc/systemd/system/han-power-profile-watcher.service" /etc/systemd/system/han-power-profile-watcher.service
 install -Dm755 "$SCRIPT_DIR/etc/NetworkManager/dispatcher.d/99-han-power-tuning" /etc/NetworkManager/dispatcher.d/99-han-power-tuning
 install -Dm755 "$SCRIPT_DIR/usr/local/bin/han-power-tuning" /usr/local/bin/han-power-tuning
@@ -38,6 +39,7 @@ fi
 
 udevadm control --reload-rules
 systemctl daemon-reload
+systemctl reload systemd-logind.service || true
 systemctl enable han-power-profile-watcher.service
 systemctl restart han-power-profile-watcher.service
 /usr/local/bin/han-power-tuning || true

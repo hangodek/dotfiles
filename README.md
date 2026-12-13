@@ -35,6 +35,7 @@ Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept se
   - **`balanced`** (battery & AC): keeps full Turbo (`no_turbo=0`, `hwp_dynamic_boost=1`), `xe` `power_profile=base` / 600 MHz `rpe_freq` (avoiding wake-from-idle ramp lag), `pcie_aspm=default`, `pm_qos=15000` (allows NVMe PS3, blocks PS4 stalls), Wi-Fi `power_save off`, `snd_hda_intel` `power_save=10`, and `kyber` on battery / `none` (`iostats=0`) on AC.
   - **`performance`**: `powersave` (active HWP, or `performance` on non-active drivers), Turbo enabled, `xe` `base` / 600 MHz `rpe_freq`, Wi-Fi `power_save off`, and `kyber` / `pm_qos=15000` / `aspm=default` on battery or `none` / `iostats=0` / `pm_qos=0` / `pcie_aspm=performance` on AC.
 - **Process Prioritization (`ananicy-cpp` + `cachyos-ananicy-rules`)**: Enabled automatically when installed to prioritize foreground compositor/browser/audio workloads over background tasks.
+- **Lid-Close Suspend on AC (`systemd/logind.conf.d/99-lid-suspend-override.conf`)**: Overrides Omarchy's `30-lid-external-power.conf` (`HandleLidSwitchExternalPower=ignore`) with `HandleLidSwitchExternalPower=suspend` so closing the lid on AC power suspends when undocked (`HandleLidSwitchDocked=ignore` remains active for external displays).
 
 ---
 
@@ -176,8 +177,11 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
     │   │   └── 99-bbr3.conf                        # Load tcp_bbr3 when available, fallback to tcp_bbr
     │   ├── sysctl.d/
     │   │   └── 99-zz-bbr3.conf                     # Set net.ipv4.tcp_congestion_control = bbr3
-    │   ├── systemd/system/
-    │   │   └── han-power-profile-watcher.service   # Watch power-profiles-daemon & wake events
+    │   ├── systemd/
+    │   │   ├── logind.conf.d/
+    │   │   │   └── 99-lid-suspend-override.conf    # Suspend on lid close even on AC power
+    │   │   └── system/
+    │   │       └── han-power-profile-watcher.service # Watch power-profiles-daemon & wake events
     │   └── udev/rules.d/
     │       └── 99-ac-performance.rules             # Trigger power tuning on Mains/NVMe and disable LTE modem
     └── usr/local/bin/
