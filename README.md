@@ -30,10 +30,11 @@ Clean, portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an 
 Applied opt-in via `sudo bash ~/dotfiles/system/apply-system-tuning.sh` (kept separate from `bootstrap.sh` so user-space restore needs no root):
 - **Kernel & GPU (`limine-entry-tool.d/`, `mkinitcpio.conf.d/`)**: Prioritizes `linux-cachyos-bore-lto` (`x86-64-v4`, Clang ThinLTO, BORE, 1000Hz) alongside `linux-omarchy` fallback, loads `xe` DRM driver in initramfs for Tiger Lake Iris Xe (`i915.force_probe=!9a49 xe.force_probe=9a49 xe.enable_psr=0`), and applies `mitigations=off audit=0 nowatchdog`.
 - **Storage & Network (`apply-system-tuning.sh`, `modprobe.d/99-bbr3.conf`, `sysctl.d/99-zz-bbr3.conf`)**: Adds `no-write-workqueue` alongside `no-read-workqueue` for LUKS NVMe encryption, loads `tcp_bbr3` via modprobe with fallback to `tcp_bbr`, and selects `net.ipv4.tcp_congestion_control = bbr3` on CachyOS kernels while keeping `bbr` on `linux-omarchy`.
-- **AC/Battery & Power-Saver Hardware Tuning (`udev/rules.d/99-ac-performance.rules`, `systemd/system/han-power-profile-watcher.service`, `NetworkManager/dispatcher.d/99-han-power-tuning`, `han-power-tuning`, `han-power-profile-watcher`)**: Watches `power-profiles-daemon`, `logind` wake events, AC/battery udev events, and NetworkManager link-up events. Keeps `xe.enable_psr=0` and Hyprland animations/blur untouched, deauthorizes and auto-suspends the unused internal Sierra Wireless EM7430 LTE modem (`1199:9071`) plus idle PCI endpoints (SD reader, unplugged Ethernet, DPTF/GNA/ISH/telemetry/CSME) across all modes, and switches between:
-  - **Super `power-saver`** (active whenever `power-saver` is selected): CPU `powersave` (`EPP=power`, `EPB=15`) + `no_turbo=1` + `hwp_dynamic_boost=0`, `xe` GPU `power_profile=power_saving` + `min_freq=rpn_freq` (100 MHz), NVMe `kyber` + `pm_qos=100000` (PS4 APST), `pcie_aspm=powersupersave`, Wi-Fi `power_save on`, and `snd_hda_intel` `power_save=1`.
-  - **`balanced`** (battery & AC): keeps full Turbo (`no_turbo=0`, `hwp_dynamic_boost=1`), `xe` `power_profile=base` / 600 MHz `rpe_freq` (avoiding wake-from-idle ramp lag), `pcie_aspm=default`, `pm_qos=15000` (allows NVMe PS3, blocks PS4 stalls), Wi-Fi `power_save off`, `snd_hda_intel` `power_save=10`, and `kyber` on battery / `none` (`iostats=0`) on AC.
-  - **`performance`**: `powersave` (active HWP, or `performance` on non-active drivers), Turbo enabled, `xe` `base` / 600 MHz `rpe_freq`, Wi-Fi `power_save off`, and `kyber` / `pm_qos=15000` / `aspm=default` on battery or `none` / `iostats=0` / `pm_qos=0` / `pcie_aspm=performance` on AC.
+- **AC/Battery & Power-Saver Hardware Tuning (`udev/rules.d/99-ac-performance.rules`, `systemd/system/han-power-profile-watcher.service`, `NetworkManager/dispatcher.d/99-han-power-tuning`, `han-power-tuning`, `han-power-profile-watcher`)**: Watches `power-profiles-daemon` under `graphical.target` (avoiding the `multi-user.target` ordering cycle), `logind` wake events, AC/battery udev events, and NetworkManager link-up events. Keeps `xe.enable_psr=0`, Hyprland animations/blur, and Intel DPTF `0000:00:04.0` (`proc_thermal`, forced `on`) untouched, deauthorizes and auto-suspends the unused internal Sierra Wireless EM7430 LTE modem (`1199:9071`) plus idle PCI endpoints (SD reader, unplugged Ethernet, GNA/ISH/telemetry/CSME) across all modes, provides an `i915` `gt_min_freq_mhz` fallback when `xe` is inactive, and switches between:
+  - **Super `power-saver`** (active whenever `power-saver` is selected): CPU `powersave` (`EPP=power`, `EPB=15`) + `no_turbo=1` + `hwp_dynamic_boost=0`, `xe` GPU `power_profile=power_saving` + `min_freq=rpn_freq` (100 MHz, or `gt_RPn_freq_mhz` on `i915`), NVMe `kyber` + `pm_qos=100000` (PS4 APST), `pcie_aspm=powersupersave`, Wi-Fi `power_save on`, and `snd_hda_intel` `power_save=1`.
+  - **`balanced`** (battery & AC): keeps full Turbo (`no_turbo=0`, `hwp_dynamic_boost=1`), `xe` `power_profile=base` / 600 MHz `rpe_freq` (`gt_RP1_freq_mhz` on `i915`), `pcie_aspm=default`, `pm_qos=15000` (allows NVMe PS3, blocks PS4 stalls), Wi-Fi `power_save off`, `snd_hda_intel` `power_save=10`, and `kyber` on battery / `none` (`iostats=0`) on AC.
+  - **`performance`**: `powersave` (active HWP, or `performance` on non-active drivers), Turbo enabled, `xe` `base` / 600 MHz `rpe_freq` (`gt_RP1_freq_mhz` on `i915`), Wi-Fi `power_save off`, and `kyber` / `pm_qos=15000` / `aspm=default` on battery or `none` / `iostats=0` / `pm_qos=0` / `pcie_aspm=performance` on AC.
+- **Panasonic Let's Note EC Fan & `thermald` Integration (`apply-system-tuning.sh`, `panafanpwrd.conf`, `modules-load.d/acpi_call.conf`, `thermald.service.d/20-panasonic-no-adaptive.conf`)**: Automatically detected on `Panasonic Corporation` DMI hardware during `apply-system-tuning.sh`. Installs matching kernel headers, `dkms`, `acpi_call-dkms`, `python-jeepney`, persists `acpi_call` via `/etc/modules-load.d/acpi_call.conf`, builds/installs `panafanpwr` from the AUR if missing, deploys `/etc/panafanpwrd.conf` (auto-enabling `platform_id_override = CFSV1-2` on `CFFV1*` models), drops `--adaptive` from `thermald` so missing PSVT sensors do not fail-restart on boot, and links `panafanpwrd-ppd.service` under `graphical.target.wants/` alongside `panafanpwrd.socket` and `panafanpwrd-resume.service`.
 - **Process Prioritization (`ananicy-cpp` + `cachyos-ananicy-rules`)**: Enabled automatically when installed to prioritize foreground compositor/browser/audio workloads over background tasks.
 - **Lid-Close Suspend on AC (`systemd/logind.conf.d/99-lid-suspend-override.conf`)**: Overrides Omarchy's `30-lid-external-power.conf` (`HandleLidSwitchExternalPower=ignore`) with `HandleLidSwitchExternalPower=suspend` so closing the lid on AC power suspends when undocked (`HandleLidSwitchDocked=ignore` remains active for external displays).
 
@@ -76,7 +77,8 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 ├── README.md                                       # Documentation and keybindings
 ├── tests/
 │   ├── run-all-tests.sh                            # Verification runner
-│   └── benchmark_suite.py                          # Symlink, Hyprland, and plugin validator
+│   ├── benchmark_suite.py                          # Symlink, Hyprland, and plugin validator
+│   └── test_system_tuning.sh                       # System tuning script, unit, and mock-sysfs tests
 ├── config/
 │   ├── hypr/
 │   │   ├── hyprland.lua                            # Main entrypoint (disables preinstalled webapp bindings)
@@ -165,7 +167,7 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
 │       ├── oca                                     # OpenCode CLI runner with auto-approve permissions
 │       └── omarchy-download                        # Turbo downloader (aria2c + yt-dlp)
 └── system/
-    ├── apply-system-tuning.sh                      # Opt-in root installer for kernel, LUKS, BBRv3, and AC udev tuning
+    ├── apply-system-tuning.sh                      # Opt-in root installer for kernel, LUKS, BBRv3, AC tuning, and Panasonic fan control
     ├── etc/
     │   ├── NetworkManager/dispatcher.d/
     │   │   └── 99-han-power-tuning                 # Re-apply Wi-Fi power_save and tuning on link up
@@ -176,18 +178,23 @@ Useful shell IPC commands exposed by the custom plugins (`omarchy-shell -q <plug
     │   │   └── 99-xe-module.conf                   # Include xe module in early initramfs/UKI
     │   ├── modprobe.d/
     │   │   └── 99-bbr3.conf                        # Load tcp_bbr3 when available, fallback to tcp_bbr
+    │   ├── modules-load.d/
+    │   │   └── acpi_call.conf                      # Load acpi_call on Panasonic hardware for panafanpwr
+    │   ├── panafanpwrd.conf                        # Default panafanpwrd config (CFSV1-2 override applied on CFFV1*)
     │   ├── sysctl.d/
     │   │   └── 99-zz-bbr3.conf                     # Set net.ipv4.tcp_congestion_control = bbr3
     │   ├── systemd/
     │   │   ├── logind.conf.d/
     │   │   │   └── 99-lid-suspend-override.conf    # Suspend on lid close even on AC power
     │   │   └── system/
-    │   │       └── han-power-profile-watcher.service # Watch power-profiles-daemon & wake events
+    │   │       ├── han-power-profile-watcher.service # Watch power-profiles-daemon & wake events under graphical.target
+    │   │       └── thermald.service.d/
+    │   │           └── 20-panasonic-no-adaptive.conf # Skip failing PSVT --adaptive mode on Panasonic firmware
     │   └── udev/rules.d/
     │       └── 99-ac-performance.rules             # Trigger power tuning on Mains/NVMe and disable LTE modem
     └── usr/local/bin/
         ├── han-power-profile-watcher               # D-Bus monitor daemon for power profile & wake changes
-        └── han-power-tuning                        # Switch CPU, Xe GPU, NVMe, ASPM, PCI, USB, Wi-Fi, and audio tuning
+        └── han-power-tuning                        # Switch CPU, Xe/i915 GPU, NVMe, ASPM, PCI, USB, Wi-Fi, and audio tuning
 ```
 
 ---

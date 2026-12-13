@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+SYSFS_ROOT="${HAN_SYSFS_ROOT:-/sys}"
+# Preserve caller PATH when testing against a mock sysfs root so fake binaries work.
+if [[ "$SYSFS_ROOT" == "/sys" ]]; then
+  export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+fi
 
 # Serialize concurrent invocations from udev, D-Bus watcher, and NetworkManager.
-if mkdir -p /run/lock 2>/dev/null; then
+if [[ "$SYSFS_ROOT" == "/sys" ]] && mkdir -p /run/lock 2>/dev/null && \
+   [[ -w /run/lock && ( ! -e /run/lock/han-power-tuning.lock || -w /run/lock/han-power-tuning.lock ) ]]; then
   exec 9>/run/lock/han-power-tuning.lock
   flock -w 5 9 || true
 fi
@@ -16,7 +21,7 @@ write_sysfs() {
 
 # Detect AC adapter online status across all Mains power supplies.
 ac_online=0
-for ps in /sys/class/power_supply/*; do
+for ps in "$SYSFS_ROOT"/class/power_supply/*; do
   [[ -r "$ps/type" && -r "$ps/online" ]] || continue
   if [[ $(<"$ps/type") == "Mains" && $(<"$ps/online") == "1" ]]; then
     ac_online=1
@@ -50,7 +55,7 @@ esac
 # Keep scaling_governor=powersave whenever intel_pstate is in active HWP mode
 # so power-profiles-daemon can always control EPP/EPB without EBUSY errors.
 pstate_status=""
-[[ -r /sys/devices/system/cpu/intel_pstate/status ]] && pstate_status=$(</sys/devices/system/cpu/intel_pstate/status)
+[[ -r "$SYSFS_ROOT/devices/system/cpu/intel_pstate/status" ]] && pstate_status=$(<"$SYSFS_ROOT/devices/system/cpu/intel_pstate/status")
 
 # Common defaults for balanced and performance; overridden per profile/power source below.
 gov="powersave"
@@ -86,15 +91,17 @@ elif (( ac_online == 1 )); then
   fi
 fi
 
-for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+for f in "$SYSFS_ROOT"/devices/system/cpu/cpufreq/policy*/scaling_governor; do
   write_sysfs "$f" "$gov"
 done
 
-write_sysfs /sys/devices/system/cpu/intel_pstate/no_turbo "$no_turbo"
-write_sysfs /sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost "$hwp_dyn_boost"
+write_sysfs "$SYSFS_ROOT/devices/system/cpu/intel_pstate/no_turbo" "$no_turbo"
+write_sysfs "$SYSFS_ROOT/devices/system/cpu/intel_pstate/hwp_dynamic_boost" "$hwp_dyn_boost"
 
-for freq_dir in /sys/class/drm/card*/device/tile*/gt*/freq0; do
+xe_tuned=0
+for freq_dir in "$SYSFS_ROOT"/class/drm/card*/device/tile*/gt*/freq0; do
   [[ -d "$freq_dir" ]] || continue
+  xe_tuned=1
   write_sysfs "$freq_dir/power_profile" "$xe_pp"
   if [[ -r "$freq_dir/$xe_min_src" ]]; then
     min_val=$(<"$freq_dir/$xe_min_src")
@@ -102,33 +109,46 @@ for freq_dir in /sys/class/drm/card*/device/tile*/gt*/freq0; do
   fi
 done
 
-for d in /sys/block/nvme*; do
+if (( xe_tuned == 0 )); then
+  i915_min_src="gt_RP1_freq_mhz"
+  [[ "$profile" == "power-saver" ]] && i915_min_src="gt_RPn_freq_mhz"
+  for card in "$SYSFS_ROOT"/class/drm/card*; do
+    [[ "$card" =~ /card[0-9]+$ && -w "$card/gt_min_freq_mhz" && -r "$card/$i915_min_src" ]] || continue
+    min_val=$(<"$card/$i915_min_src")
+    write_sysfs "$card/gt_min_freq_mhz" "$min_val"
+  done
+fi
+
+for d in "$SYSFS_ROOT"/block/nvme*; do
   [[ -d "$d" ]] || continue
   write_sysfs "$d/queue/scheduler" "$nvme_sched"
   write_sysfs "$d/queue/iostats" "$nvme_iostats"
   write_sysfs "$d/device/power/pm_qos_latency_tolerance_us" "$nvme_pm_qos"
 done
 
-write_sysfs /sys/module/pcie_aspm/parameters/policy "$aspm_policy"
+write_sysfs "$SYSFS_ROOT/module/pcie_aspm/parameters/policy" "$aspm_policy"
 
-# Safe idle PCI endpoints (thermal, GNA, telemetry, ISH, CSME KT, SD reader, unplugged Ethernet).
-for slot in 0000:00:04.0 0000:00:08.0 0000:00:0a.0 0000:00:12.0 0000:00:16.3 0000:58:00.0; do
-  write_sysfs "/sys/bus/pci/devices/$slot/power/control" "auto"
+# Keep proc_thermal / Intel DPTF (0000:00:04.0) active; runtime-suspending it stalls thermal polling.
+write_sysfs "$SYSFS_ROOT/bus/pci/devices/0000:00:04.0/power/control" "on"
+
+# Safe idle PCI endpoints (GNA, telemetry, ISH, CSME KT, SD reader).
+for slot in 0000:00:08.0 0000:00:0a.0 0000:00:12.0 0000:00:16.3 0000:58:00.0; do
+  write_sysfs "$SYSFS_ROOT/bus/pci/devices/$slot/power/control" "auto"
 done
 
-if [[ -d /sys/bus/pci/devices/0000:00:1f.6 ]]; then
+if [[ -d "$SYSFS_ROOT/bus/pci/devices/0000:00:1f.6" ]]; then
   eth_pm="auto"
-  for net_dir in /sys/bus/pci/devices/0000:00:1f.6/net/*; do
+  for net_dir in "$SYSFS_ROOT"/bus/pci/devices/0000:00:1f.6/net/*; do
     if [[ -r "$net_dir/carrier" && $(<"$net_dir/carrier") == "1" ]]; then
       eth_pm="on"
       break
     fi
   done
-  write_sysfs /sys/bus/pci/devices/0000:00:1f.6/power/control "$eth_pm"
+  write_sysfs "$SYSFS_ROOT/bus/pci/devices/0000:00:1f.6/power/control" "$eth_pm"
 fi
 
 # Keep unused internal Sierra Wireless EM7430 LTE modem (1199:9071) disabled across all modes.
-for usb_dev in /sys/bus/usb/devices/*; do
+for usb_dev in "$SYSFS_ROOT"/bus/usb/devices/*; do
   [[ -r "$usb_dev/idVendor" && -r "$usb_dev/idProduct" ]] || continue
   if [[ $(<"$usb_dev/idVendor") == "1199" && $(<"$usb_dev/idProduct") == "9071" ]]; then
     if [[ -r "$usb_dev/authorized" && $(<"$usb_dev/authorized") != "0" ]]; then
@@ -141,12 +161,12 @@ for usb_dev in /sys/bus/usb/devices/*; do
 done
 
 if command -v iw >/dev/null 2>&1; then
-  for net_dir in /sys/class/net/*; do
+  for net_dir in "$SYSFS_ROOT"/class/net/*; do
     [[ -d "$net_dir/wireless" ]] || continue
     iface=${net_dir##*/}
     iw dev "$iface" set power_save "$wifi_ps" 2>/dev/null || true
   done
 fi
 
-write_sysfs /sys/module/snd_hda_intel/parameters/power_save "$audio_ps"
-write_sysfs /sys/module/snd_hda_intel/parameters/power_save_controller "Y"
+write_sysfs "$SYSFS_ROOT/module/snd_hda_intel/parameters/power_save" "$audio_ps"
+write_sysfs "$SYSFS_ROOT/module/snd_hda_intel/parameters/power_save_controller" "Y"
