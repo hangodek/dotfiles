@@ -1,6 +1,8 @@
 (() => {
-  const BRIDGE_VERSION = "1.7.1";
-  if (window.__hanSpotifyBridgeVersion === BRIDGE_VERSION) return;
+  const BRIDGE_VERSION = "1.8.2";
+  const EXT_OWNER = `${(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id) || "local"}:${BRIDGE_VERSION}`;
+  if (window.__hanSpotifyBridgeOwner === EXT_OWNER) return;
+  window.__hanSpotifyBridgeOwner = EXT_OWNER;
   window.__hanSpotifyBridgeVersion = BRIDGE_VERSION;
   if (typeof window.__hanSpotifyBridgeCleanup === "function") {
     try {
@@ -391,6 +393,24 @@
     return [foundLikedInDom || likedEntry, ...playlists];
   }
 
+  async function extractLibraryAsync() {
+    const direct = await callMainCmd(
+      null,
+      "han_spotify_direct_library",
+      "han_spotify_direct_library_result",
+      null,
+      1500
+    );
+    const domItems = extractLibrary();
+    if (direct && direct.ok && Array.isArray(direct.items) && direct.items.length > 0) {
+      if (direct.items.length > 1 || domItems.length <= 1) {
+        return { items: direct.items, fromApi: direct.fromApi === true };
+      }
+      return { items: domItems, fromApi: direct.fromApi === true };
+    }
+    return { items: domItems, fromApi: false };
+  }
+
   function parseRowElement(row, fallbackIdx) {
     const trackLink = row.querySelector(
       '[data-testid="internal-track-link"], a[href*="/track/"], a[href*="/episode/"]'
@@ -692,6 +712,7 @@
 
   function callMainCmd(reqDataKey, reqEvent, resEvent, payloadObj, timeoutMs = 1200) {
     return new Promise((resolve) => {
+      const reqId = reqDataKey ? `${Date.now()}_${Math.random().toString(36).slice(2, 8)}` : "";
       let settled = false;
       const done = (val) => {
         if (settled) return;
@@ -702,6 +723,7 @@
       const onRes = (ev) => {
         try {
           const parsed = typeof ev?.detail === "string" ? JSON.parse(ev.detail) : ev?.detail;
+          if (reqId && parsed && parsed._reqId && parsed._reqId !== reqId) return;
           done(parsed || { ok: false, error: "empty_res" });
         } catch (_e) {
           done({ ok: false, error: "bad_json" });
@@ -711,8 +733,9 @@
       setTimeout(() => done({ ok: false, error: "main_cmd_timeout" }), timeoutMs);
       try {
         if (reqDataKey) {
+          const body = typeof payloadObj === "object" && payloadObj !== null ? { ...payloadObj, _reqId: reqId } : payloadObj;
           document.documentElement.dataset[reqDataKey] =
-            typeof payloadObj === "string" ? payloadObj : JSON.stringify(payloadObj || {});
+            typeof body === "string" ? body : JSON.stringify(body || {});
         }
         window.dispatchEvent(new CustomEvent(reqEvent));
       } catch (_e) {
@@ -844,6 +867,49 @@
       }
     }
 
+    if (href === "/collection/tracks" || href.startsWith("/playlist/")) {
+      const directCtx = await callMainCmd(
+        "hanCtxReq",
+        "han_spotify_direct_context",
+        "han_spotify_direct_context_result",
+        { href, title, limit: 300 },
+        5000
+      );
+      if (directCtx && directCtx.ok && Array.isArray(directCtx.tracks)) {
+        const playingTitle = clean(
+          getFooter()?.querySelector('[data-testid="context-item-info-title"] a, [data-testid="context-item-link"]')?.textContent || "",
+          110
+        ).toLowerCase();
+        const headingDirect = clean(directCtx.title || title, 100);
+        const mappedTracks = directCtx.tracks.slice(0, 300).map((t, i) => ({
+          ...t,
+          index: i,
+          isPlaying: !!playingTitle && String(t.title || "").toLowerCase() === playingTitle,
+        }));
+        if (mappedTracks.length > 0) {
+          contextTracksCache.set(href, {
+            href,
+            title: headingDirect,
+            tracks: mappedTracks,
+            partial: false,
+            ts: Date.now(),
+          });
+          if (contextTracksCache.size > 16) {
+            const oldest = contextTracksCache.keys().next().value;
+            if (oldest) contextTracksCache.delete(oldest);
+          }
+        }
+        if (mappedTracks.length > 0 || Number(directCtx.totalCount) === 0) {
+          return {
+            href,
+            title: headingDirect,
+            partial: false,
+            tracks: mappedTracks,
+          };
+        }
+      }
+    }
+
     const curMain = document.querySelector("main");
     const hasInitialRows = !!(curMain && curMain.querySelector('[data-testid="tracklist-row"], [role="row"] a[href]'));
     const alreadyThere = href && location.pathname === href && hasInitialRows;
@@ -882,6 +948,9 @@
 
     const main = document.querySelector("main") || document.body;
     const curPath = clean(location.pathname, 160);
+    if (href && !href.startsWith("/track/") && curPath !== href) {
+      return { error: "navigation_incomplete" };
+    }
     const heading = clean(main.querySelector("h1")?.textContent || apiTitleCache.get(curPath) || title, 100);
     const gridEl = main.querySelector('[role="grid"][aria-rowcount]');
     const totalRowsAttr = parseInt(gridEl?.getAttribute("aria-rowcount") || "0", 10);
@@ -1586,12 +1655,15 @@
         if (method === "getState") {
           const st = extractPlaybackState();
           if (params.includeLibrary) {
-            st.library = extractLibrary();
+            const lib = await extractLibraryAsync();
+            st.library = lib.items;
+            st.libraryReady = lib.fromApi;
           }
           return { ok: true, result: st };
         }
         if (method === "getLibrary") {
-          return { ok: true, result: { library: extractLibrary() } };
+          const lib = await extractLibraryAsync();
+          return { ok: true, result: { library: lib.items, libraryReady: lib.fromApi } };
         }
         if (method === "openContext") {
           return { ok: true, result: await openContext(params) };
@@ -1691,10 +1763,11 @@
   if (keepaliveTimer !== null) clearInterval(keepaliveTimer);
   keepaliveTimer = setInterval(() => {
     ensureFooterObserver();
+    pushStateNow(false);
     try {
       window.dispatchEvent(new CustomEvent("han_spotify_request_cache"));
 
-  chrome.runtime.sendMessage({ type: "han_spotify_hello" }, () => {
+      chrome.runtime.sendMessage({ type: "han_spotify_hello" }, () => {
         void chrome.runtime.lastError;
       });
     } catch (_err) {}

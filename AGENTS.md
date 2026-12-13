@@ -88,6 +88,7 @@
     └── bin/
         ├── agyd                 # Auto-permission wrapper for Antigravity CLI
         ├── han-spotify-bridge-host # Chrome Native Messaging host & Unix RPC socket bridge
+        ├── han-spotify-bridge-install # CRX3 packager & Chrome Managed Policy installer
         ├── oc                   # OpenCode CLI runner
         ├── oca                  # OpenCode CLI runner with auto-approve permissions
         └── omarchy-download     # Turbo downloader (aria2c + yt-dlp)

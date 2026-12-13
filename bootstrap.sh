@@ -128,19 +128,6 @@ fi
 if [[ -d "$DOTFILES/config/chrome/spotify-bridge" ]]; then
   link_with_backup "$DOTFILES/config/chrome/spotify-bridge" "$TARGET_HOME/.config/han-spotify-bridge"
   echo "    linked han-spotify-bridge Chrome extension"
-  mkdir -p "$TARGET_HOME/.config/google-chrome/NativeMessagingHosts"
-  cat > "$TARGET_HOME/.config/google-chrome/NativeMessagingHosts/com.han.spotify_bridge.json" <<EOF
-{
-  "name": "com.han.spotify_bridge",
-  "description": "Han Spotify Web Player Native Messaging Bridge",
-  "path": "$TARGET_HOME/.local/bin/han-spotify-bridge-host",
-  "type": "stdio",
-  "allowed_origins": [
-    "chrome-extension://fiodbbhllgnhclgnicidlmpgffagkahi/"
-  ]
-}
-EOF
-  echo "    wrote NativeMessagingHosts/com.han.spotify_bridge.json"
 fi
 
 if [[ -f "$DOTFILES/config/starship.toml" ]]; then
@@ -171,6 +158,15 @@ for s in "$DOTFILES/local/bin/"*; do
     echo "    linked ~/.local/bin/$base"
   fi
 done
+
+if [[ -x "$TARGET_HOME/.local/bin/han-spotify-bridge-install" && -d "$DOTFILES/config/chrome/spotify-bridge" ]]; then
+  echo "--> Configuring Chrome Spotify Bridge (CRX + Managed Policy + Native Messaging)..."
+  bridge_args=(--target-home "$TARGET_HOME" --src "$TARGET_HOME/.config/han-spotify-bridge")
+  if [[ ${HAN_SKIP_CHROME_POLICY:-0} == "1" ]]; then
+    bridge_args+=(--no-sudo)
+  fi
+  "$TARGET_HOME/.local/bin/han-spotify-bridge-install" "${bridge_args[@]}"
+fi
 
 echo "--> Reloading session components..."
 if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then

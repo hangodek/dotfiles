@@ -244,19 +244,26 @@ class BridgeHost:
         await self.cleanup()
 
     async def cleanup(self) -> None:
+        owns_socket = False
+        try:
+            owns_socket = self.sock_ino is not None and os.stat(self.sock_file).st_ino == self.sock_ino
+        except OSError:
+            owns_socket = False
+
+        # Publish offline state before closing server so watchers clear stale track data promptly.
+        if owns_socket:
+            self.publish_state({"connected": False, "tabOpen": False})
+            try:
+                os.unlink(self.sock_file)
+            except OSError:
+                pass
+
         if self.server:
             self.server.close()
             try:
                 await self.server.wait_closed()
             except Exception:
                 pass
-        # Reset bridge connectivity state and unlink only if this process owns the inode.
-        try:
-            if self.sock_ino is not None and os.stat(self.sock_file).st_ino == self.sock_ino:
-                os.unlink(self.sock_file)
-                self.publish_state({"connected": False, "tabOpen": False})
-        except OSError:
-            pass
 
 
 def main() -> int:
@@ -264,7 +271,7 @@ def main() -> int:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         try:
             loop.add_signal_handler(sig, host.fail_pending_and_stop)
         except NotImplementedError:

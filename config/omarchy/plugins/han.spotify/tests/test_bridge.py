@@ -14,6 +14,7 @@ import unittest
 PLUGIN_DIR = pathlib.Path(__file__).resolve().parent.parent
 DOTFILES_DIR = PLUGIN_DIR.parent.parent.parent.parent
 HOST_SCRIPT = DOTFILES_DIR / "local" / "bin" / "han-spotify-bridge-host"
+INSTALL_SCRIPT = DOTFILES_DIR / "local" / "bin" / "han-spotify-bridge-install"
 CTL_SCRIPT = PLUGIN_DIR / "spotify_ctl.py"
 
 
@@ -58,6 +59,28 @@ class TestSpotifyBridge(unittest.TestCase):
                 self.assertEqual(res.get("error"), "bridge_offline")
                 self.assertIn("status", res)
                 self.assertFalse(res["status"]["bridgeSocketPresent"])
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+            else:
+                os.environ["XDG_RUNTIME_DIR"] = old_xdg
+
+    def test_stale_socket_unlinked_gracefully(self):
+        ctl = load_module("spotify_ctl_stale", CTL_SCRIPT)
+        old_xdg = os.environ.get("XDG_RUNTIME_DIR")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["XDG_RUNTIME_DIR"] = tmp
+                sock_file = os.path.join(tmp, "han-spotify-bridge.sock")
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(sock_file)
+                srv.listen(1)
+                self.assertTrue(ctl.socket_is_alive(sock_file))
+                srv.close()
+                # Leftover unbound Unix socket file must be detected as dead and unlinked.
+                self.assertTrue(os.path.exists(sock_file))
+                self.assertFalse(ctl.socket_is_alive(sock_file))
+                self.assertFalse(os.path.exists(sock_file))
         finally:
             if old_xdg is None:
                 os.environ.pop("XDG_RUNTIME_DIR", None)
@@ -236,6 +259,134 @@ class TestSpotifyBridge(unittest.TestCase):
                 'hl.dsp.focus({ window = "address:0x1234" })',
             ],
         )
+
+    def test_crx3_pack_signing_and_version_bump(self):
+        import base64
+        import hashlib
+        import zipfile
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        def read_varint(buf: bytes, idx: int) -> tuple[int, int]:
+            shift = 0
+            val = 0
+            while True:
+                b = buf[idx]
+                idx += 1
+                val |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    return val, idx
+                shift += 7
+
+        def parse_proto(buf: bytes) -> dict[int, bytes]:
+            out = {}
+            idx = 0
+            while idx < len(buf):
+                tag, idx = read_varint(buf, idx)
+                fno, wtype = tag >> 3, tag & 7
+                self.assertEqual(wtype, 2)
+                ln, idx = read_varint(buf, idx)
+                out[fno] = buf[idx : idx + ln]
+                idx += ln
+            return out
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            src_dir = tmp_path / "src"
+            data_dir = tmp_path / "data"
+            out_dir = tmp_path / "out"
+            src_dir.mkdir()
+            (src_dir / "manifest.json").write_text(
+                json.dumps({"manifest_version": 3, "name": "Test", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (src_dir / "content.js").write_text("console.log('v1');\n", encoding="utf-8")
+
+            res1 = subprocess.run(
+                ["python3", str(INSTALL_SCRIPT), "--src", str(src_dir), "--data-dir", str(data_dir), "--pack-only", str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            meta1 = json.loads(res1.stdout)
+            self.assertEqual(meta1["version"], "1.0.0.1")
+            ext_id = meta1["extension_id"]
+            self.assertEqual(len(ext_id), 32)
+
+            crx_bytes = (out_dir / "han-spotify-bridge.crx").read_bytes()
+            self.assertEqual(crx_bytes[:4], b"Cr24")
+            ver, hdr_len = struct.unpack("<II", crx_bytes[4:12])
+            self.assertEqual(ver, 3)
+            outer = parse_proto(crx_bytes[12 : 12 + hdr_len])
+            zip_bytes = crx_bytes[12 + hdr_len :]
+            proof = parse_proto(outer[2])
+            pub_der = proof[1]
+            sig = proof[2]
+            signed_header_data = outer[10000]
+            sd = parse_proto(signed_header_data)
+            self.assertEqual(sd[1], hashlib.sha256(pub_der).digest()[:16])
+
+            pub = serialization.load_der_public_key(pub_der)
+            msg = b"CRX3 SignedData\x00" + struct.pack("<I", len(signed_header_data)) + signed_header_data + zip_bytes
+            pub.verify(sig, msg, padding.PKCS1v15(), hashes.SHA256())
+
+            with zipfile.ZipFile(out_dir / "han-spotify-bridge.crx") as zf:
+                packed_manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+                self.assertEqual(packed_manifest["version"], "1.0.0.1")
+                self.assertEqual(packed_manifest["key"], base64.b64encode(pub_der).decode("ascii"))
+
+            policy = json.loads((out_dir / "han-spotify.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                policy["ExtensionInstallForcelist"],
+                [f"{ext_id};file:///usr/local/share/han-spotify-bridge/updates.xml"],
+            )
+
+            # Re-packing unchanged source must keep version & bytes identical.
+            res2 = subprocess.run(
+                ["python3", str(INSTALL_SCRIPT), "--src", str(src_dir), "--data-dir", str(data_dir), "--pack-only", str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(json.loads(res2.stdout)["version"], "1.0.0.1")
+
+            # Editing source must bump build version while keeping same Extension ID.
+            (src_dir / "content.js").write_text("console.log('v2');\n", encoding="utf-8")
+            res3 = subprocess.run(
+                ["python3", str(INSTALL_SCRIPT), "--src", str(src_dir), "--data-dir", str(data_dir), "--pack-only", str(out_dir)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            meta3 = json.loads(res3.stdout)
+            self.assertEqual(meta3["extension_id"], ext_id)
+            self.assertEqual(meta3["version"], "1.0.0.2")
+
+    def test_policy_extension_detection_helpers(self):
+        ctl = load_module("spotify_ctl_pol", CTL_SCRIPT)
+        with tempfile.TemporaryDirectory() as tmp:
+            pol_file = os.path.join(tmp, "han-spotify.json")
+            crx_file = os.path.join(tmp, "han-spotify-bridge.crx")
+            upd_file = os.path.join(tmp, "updates.xml")
+            eid_file = os.path.join(tmp, "extension-id")
+            fake_id = "abcdefghijklmnopabcdefghijklmnop"
+            with open(pol_file, "w", encoding="utf-8") as f:
+                json.dump({"ExtensionInstallForcelist": [f"{fake_id};file:///usr/local/share/han-spotify-bridge/updates.xml"]}, f)
+            self.assertEqual(ctl.read_policy_extension_id(pol_file), fake_id)
+            self.assertFalse(ctl.policy_extension_installed(pol_file, crx_file, upd_file))
+
+            with open(crx_file, "wb") as f:
+                f.write(b"Cr24")
+            with open(upd_file, "w", encoding="utf-8") as f:
+                f.write("<gupdate/>")
+            self.assertTrue(ctl.policy_extension_installed(pol_file, crx_file, upd_file))
+
+            with open(eid_file, "w", encoding="utf-8") as f:
+                f.write("ponmlkjihgfedcbaponmlkjihgfedcba\n")
+            ids = ctl.known_extension_ids(pol_file, eid_file)
+            self.assertEqual(ids[0], fake_id)
+            self.assertIn("ponmlkjihgfedcbaponmlkjihgfedcba", ids)
+            self.assertIn(ctl.EXTENSION_ID, ids)
 
 
 if __name__ == "__main__":

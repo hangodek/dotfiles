@@ -26,6 +26,7 @@ BarWidget {
   property bool popoutSwitchClosing: false
 
   property string activeTab: "library"
+  property bool volumeOpen: false
   property bool windowExists: false
   property string windowWorkspace: ""
   property bool bridgeSocketPresent: false
@@ -47,6 +48,12 @@ BarWidget {
   property bool queueLoading: false
   property string rpcErrorBanner: ""
 
+  property bool statusInitialized: false
+  property int connectPollCount: 0
+  property int libraryRetryCount: 0
+  property bool libraryReady: false
+  property string pendingStatusAction: ""
+  property var pendingStatusArgs: []
   property bool seekDragging: false
   property real seekPreviewSec: 0
   property real livePosSec: 0
@@ -79,28 +86,28 @@ BarWidget {
   readonly property real streamVolume: activeStream && activeStream.audio ? Math.max(0, Math.min(1, Number(activeStream.audio.volume) || 0)) : 1.0
   readonly property bool streamMuted: !!(activeStream && activeStream.audio && activeStream.audio.muted === true)
 
-  readonly property bool bridgeConnected: !isPreviewMode && (bridgeState.connected === true || bridgeSocketPresent)
+  readonly property bool bridgeConnected: !isPreviewMode && statusInitialized && bridgeSocketPresent
   readonly property bool windowVisibleOnDesktop: windowExists && windowWorkspace.indexOf("special:") !== 0
   readonly property string displayTitle: {
     if (previewTitle !== "") return Model.sanitizeText(previewTitle, 140)
     if (activePlayer && activePlayer.trackTitle) return Model.sanitizeText(activePlayer.trackTitle, 140)
-    return bridgeState.trackTitle || ""
+    return root.bridgeConnected ? (bridgeState.trackTitle || "") : ""
   }
   readonly property string displayArtist: {
     if (previewArtist !== "") return Model.sanitizeText(previewArtist, 140)
     if (activePlayer && activePlayer.trackArtist) return Model.sanitizeText(activePlayer.trackArtist, 140)
-    return bridgeState.trackArtist || ""
+    return root.bridgeConnected ? (bridgeState.trackArtist || "") : ""
   }
   readonly property string displayAlbum: activePlayer && activePlayer.trackAlbum ? Model.sanitizeText(activePlayer.trackAlbum, 120) : ""
   readonly property string displayArtUrl: {
-    if (bridgeState.trackArtUrl) return bridgeState.trackArtUrl
+    if (root.bridgeConnected && bridgeState.trackArtUrl) return bridgeState.trackArtUrl
     if (activePlayer && activePlayer.trackArtUrl) return Model.sanitizeArtUrl(activePlayer.trackArtUrl)
     return ""
   }
   readonly property bool isPlaying: {
     if (previewPlaying) return true
     if (activePlayer) return !!activePlayer.isPlaying
-    return bridgeState.isPlaying === true
+    return root.bridgeConnected && bridgeState.isPlaying === true
   }
   readonly property bool hasTrack: displayTitle !== "" || displayArtist !== ""
   readonly property real durationSec: {
@@ -134,6 +141,17 @@ BarWidget {
     objects: root.chromeStreams
   }
 
+  ShellIpc {
+    target: "han.spotify"
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function toggle(): void { root.togglePanel() }
+    function playPause(): void { root.togglePlayback() }
+    function next(): void { root.skipNext() }
+    function previous(): void { root.skipPrevious() }
+    function toggleWindow(): void { root.toggleSpotifyWindow() }
+  }
+
   function kindLabel(kind) {
     if (kind === "liked") return strings.t("library.kind.liked")
     if (kind === "album") return strings.t("library.kind.album")
@@ -153,9 +171,16 @@ BarWidget {
     if (root.panelOpened) return
     root.panelOpened = true
     syncPositionFromSource()
+    root.connectPollCount = 0
+    root.libraryRetryCount = 0
     runStatusCmd("status")
     if (root.bridgeConnected) {
-      enqueueRpc("getState", { includeLibrary: root.libraryItems.length === 0 })
+      enqueueRpc("getState", { includeLibrary: true })
+      if (root.activeTab === "queue") {
+        enqueueRpc("getQueue", {})
+      } else if (root.activeTab === "library" && root.currentContext && (!Array.isArray(root.currentContext.tracks) || root.currentContext.tracks.length === 0)) {
+        openContextCached(root.currentContext.href, root.currentContext.title, -1, true)
+      }
     }
   }
 
@@ -218,9 +243,36 @@ BarWidget {
     })
   }
 
+  function resetOfflineBridgeData(clearLists) {
+    root.bridgeState = Model.sanitizeBridgeState(null)
+    root.livePosSec = 0
+    root.libraryRetryCount = 0
+    root.libraryReady = false
+    if (clearLists) {
+      root.libraryItems = []
+      root.currentContext = null
+      root.contextCache = ({})
+      root.queueTracks = []
+      root.searchResults = { query: "", tracks: [], collections: [] }
+      root.rpcErrorBanner = ""
+    }
+  }
+
   function runStatusCmd(subcmd, extraArgs) {
-    if (root.isPreviewMode || statusProc.running) return
+    if (root.isPreviewMode) return
+    if (statusProc.running) {
+      // Never swallow an explicit user action behind an in-flight passive status check.
+      if (subcmd !== "status" || root.pendingStatusAction === "") {
+        root.pendingStatusAction = subcmd
+        root.pendingStatusArgs = Array.isArray(extraArgs) ? extraArgs : []
+      }
+      return
+    }
     if (subcmd === "restart-prewarm") root.restartingChrome = true
+    if (subcmd === "ensure" || subcmd === "restart-prewarm") {
+      root.connectPollCount = 0
+      root.libraryRetryCount = 0
+    }
     var cmd = ["python3", "-S", root.ctlPath, subcmd]
     if (Array.isArray(extraArgs)) cmd = cmd.concat(extraArgs)
     statusProc.stdoutBuffer = ""
@@ -340,6 +392,8 @@ BarWidget {
 
   function applyStatusPayload(st) {
     if (!st || typeof st !== "object") return
+    var wasBridgeConnected = root.bridgeConnected
+    root.statusInitialized = true
     root.windowExists = st.windowExists === true
     root.windowWorkspace = String(st.windowWorkspace || "")
     root.bridgeSocketPresent = st.bridgeSocketPresent === true
@@ -347,6 +401,21 @@ BarWidget {
     root.extensionLoaded = st.extensionLoaded === true
     root.needsChromeRestart = st.needsChromeRestart === true
     root.needsExtensionSetup = st.needsExtensionSetup === true
+
+    if (!root.bridgeSocketPresent) {
+      root.resetOfflineBridgeData(!root.windowExists)
+      return
+    }
+
+    root.connectPollCount = 0
+    if (!wasBridgeConnected) {
+      root.enqueueRpc("getState", { includeLibrary: true })
+      if (root.panelOpened && root.activeTab === "queue") {
+        root.enqueueRpc("getQueue", {})
+      } else if (root.panelOpened && root.activeTab === "library" && root.currentContext && (!Array.isArray(root.currentContext.tracks) || root.currentContext.tracks.length === 0)) {
+        root.openContextCached(root.currentContext.href, root.currentContext.title, -1, true)
+      }
+    }
   }
 
   function applyBridgeJson(rawText) {
@@ -354,6 +423,16 @@ BarWidget {
     try {
       var parsed = JSON.parse(rawText)
       var st = Model.sanitizeBridgeState(parsed)
+      // Ignore unverified stale state on disk until the live Unix bridge socket is confirmed open.
+      if (!root.statusInitialized || !root.bridgeSocketPresent) {
+        if (st.connected) root.runStatusCmd("status")
+        return
+      }
+      if (!st.connected) {
+        root.resetOfflineBridgeData(!st.tabOpen)
+        root.runStatusCmd("status")
+        return
+      }
       root.bridgeState = st
       if (Array.isArray(st.library) && st.library.length > 0) {
         root.libraryItems = st.library
@@ -366,7 +445,6 @@ BarWidget {
 
   Component.onCompleted: {
     if (!isPreviewMode) {
-      bridgeStateFile.reload()
       runStatusCmd("status")
     }
   }
@@ -406,7 +484,30 @@ BarWidget {
     repeat: false
     onTriggered: {
       root.runStatusCmd("status")
-      root.enqueueRpc("getState", { includeLibrary: true })
+      if (root.bridgeConnected) root.enqueueRpc("getState", { includeLibrary: true })
+    }
+  }
+
+  Timer {
+    id: bridgeConnectTimer
+    interval: 650
+    repeat: true
+    running: !root.isPreviewMode && root.windowExists && !root.bridgeConnected && root.connectPollCount < 15
+    onTriggered: {
+      root.connectPollCount = root.connectPollCount + 1
+      root.runStatusCmd("status")
+    }
+  }
+
+  Timer {
+    id: postLibraryRetry
+    interval: 1200
+    repeat: false
+    onTriggered: {
+      if (root.bridgeConnected && !root.libraryReady && root.libraryRetryCount < 3) {
+        root.libraryRetryCount = root.libraryRetryCount + 1
+        root.enqueueRpc("getLibrary", {})
+      }
     }
   }
 
@@ -437,6 +538,13 @@ BarWidget {
         } catch (_err) {}
       }
       if (wasRestart) postRestartSync.restart()
+      if (root.pendingStatusAction !== "") {
+        var nextAct = root.pendingStatusAction
+        var nextArgs = root.pendingStatusArgs
+        root.pendingStatusAction = ""
+        root.pendingStatusArgs = []
+        root.runStatusCmd(nextAct, nextArgs)
+      }
     }
   }
 
@@ -467,11 +575,19 @@ BarWidget {
             var res = reply.result
             if (method === "getState") {
               root.bridgeState = Model.sanitizeBridgeState(res)
+              if (res.libraryReady === true) root.libraryReady = true
               if (Array.isArray(res.library)) {
                 root.libraryItems = Model.sanitizeLibraryList(res.library, 45)
+                if (res.libraryReady !== true && root.libraryItems.length <= 1 && root.libraryRetryCount < 3) {
+                  postLibraryRetry.restart()
+                }
               }
             } else if (method === "getLibrary") {
+              if (res.libraryReady === true) root.libraryReady = true
               root.libraryItems = Model.sanitizeLibraryList(res.library, 45)
+              if (res.libraryReady !== true && root.libraryItems.length <= 1 && root.libraryRetryCount < 3) {
+                postLibraryRetry.restart()
+              }
             } else if (method === "openContext") {
               var ctxObj = {
                 href: Model.sanitizeHref(res.href),
@@ -520,9 +636,26 @@ BarWidget {
               root.queueTracks = Model.sanitizeTrackList(res.tracks, 25)
             } else if (res.state) {
               root.bridgeState = Model.sanitizeBridgeState(res.state)
+              if (method === "toggleLike") {
+                if (root.contextCache && root.contextCache["/collection/tracks"]) {
+                  var updatedCache = {}
+                  var cKeys = Object.keys(root.contextCache)
+                  for (var ui = 0; ui < cKeys.length; ui++) {
+                    if (cKeys[ui] !== "/collection/tracks") updatedCache[cKeys[ui]] = root.contextCache[cKeys[ui]]
+                  }
+                  root.contextCache = updatedCache
+                }
+                if (root.currentContext && root.currentContext.href === "/collection/tracks") {
+                  root.openContextCached("/collection/tracks", root.currentContext.title, -1, true)
+                }
+              }
             }
-          } else if (reply && reply.error && reply.error !== "bridge_offline") {
-            root.rpcErrorBanner = Model.sanitizeText(reply.error, 80)
+          } else if (reply && reply.error) {
+            if (reply.error === "bridge_offline" || reply.error === "no_spotify_tab" || reply.error === "host_disconnected" || reply.error.indexOf("socket_error:") === 0) {
+              root.runStatusCmd("status")
+            } else {
+              root.rpcErrorBanner = Model.sanitizeText(reply.error, 80)
+            }
           }
         } catch (_err) {}
       }
@@ -631,8 +764,8 @@ BarWidget {
     open: root.panelOpened
     centerOnBar: false
     focusTarget: panel.loadedContent
-    contentWidth: panel.fittedContentWidth(Style.space(410))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(620))
+    contentWidth: panel.fittedContentWidth(Style.space(348))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(520))
 
     content: Component {
       PanelKeyCatcher {
@@ -656,9 +789,10 @@ BarWidget {
         }
 
         readonly property color fg: Commons.Color.popups.text
-        readonly property color subtle: Qt.rgba(fg.r, fg.g, fg.b, 0.65)
-        readonly property color mutedText: Qt.rgba(fg.r, fg.g, fg.b, 0.48)
-        readonly property color trackFill: Style.selectedFillFor(fg, Commons.Color.accent)
+        readonly property color subtle: Qt.darker(fg, 1.35)
+        readonly property color mutedText: Qt.darker(fg, 1.65)
+        readonly property color hoverFill: Style.hoverFillFor(fg, Commons.Color.accent)
+        readonly property color activeTrackFill: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.10)
 
         function switchTab(tabId) {
           if (tabId !== "search" && searchInput.activeFocus) {
@@ -667,7 +801,7 @@ BarWidget {
           }
           root.activeTab = tabId
           if (!root.bridgeConnected) return
-          if (tabId === "library" && root.libraryItems.length === 0) {
+          if (tabId === "library" && (root.libraryItems.length <= 1 || !root.libraryReady)) {
             root.enqueueRpc("getLibrary", {})
           } else if (tabId === "queue") {
             root.enqueueRpc("getQueue", {})
@@ -681,65 +815,46 @@ BarWidget {
           width: parent.width
           spacing: Style.space(10)
 
-          // ---- Header row ----
+          // ---- Minimal top micro-header (Omarchy weather/break/adzan style) ----
           RowLayout {
             width: parent.width
-            spacing: Style.space(8)
+            spacing: Style.space(4)
 
-            Row {
-              spacing: Style.space(6)
+            PlainText {
               Layout.fillWidth: true
-
-              PlainText {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "󰓇"
-                color: root.bridgeConnected || root.isPlaying ? Commons.Color.accent : keyCatcher.subtle
-                font.pixelSize: Style.font.iconLarge
-              }
-
-              PlainText {
-                anchors.verticalCenter: parent.verticalCenter
-                text: strings.t("widget.spotify")
-                color: keyCatcher.fg
-                font.pixelSize: Style.font.subtitle
-                font.bold: true
-              }
-
-              BorderSurface {
-                anchors.verticalCenter: parent.verticalCenter
-                radius: Style.cornerRadius
-                color: root.bridgeConnected ? Style.selectedFillFor(keyCatcher.fg, Commons.Color.accent) : keyCatcher.trackFill
-                borderSpec: Border.none()
-                padding: 0
-                implicitWidth: statusBadgeText.implicitWidth + Style.space(10)
-                implicitHeight: statusBadgeText.implicitHeight + Style.space(4)
-
-                PlainText {
-                  id: statusBadgeText
-                  anchors.centerIn: parent
-                  text: root.bridgeConnected
-                    ? strings.t("status.bridgeOnline")
-                    : (root.activePlayer || root.windowExists ? strings.t("status.mprisOnly") : strings.t("status.offline"))
-                  color: root.bridgeConnected ? keyCatcher.fg : keyCatcher.subtle
-                  font.pixelSize: Style.font.caption
-                }
-              }
+              text: (root.bridgeConnected
+                ? strings.t("widget.spotify")
+                : (strings.t("widget.spotify") + " · " + (root.activePlayer || root.windowExists ? strings.t("status.mprisOnly") : strings.t("status.offline")))).toUpperCase()
+              color: keyCatcher.mutedText
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              font.letterSpacing: 1
+              elide: Text.ElideRight
             }
 
-            Button {
-              id: windowToggleBtn
-              bordered: true
-              foreground: keyCatcher.fg
-              fontSize: Style.font.caption
-              iconSize: Style.font.body
+            PanelActionButton {
+              visible: root.activeStream !== null
+              iconText: root.streamMuted || root.streamVolume <= 0.005 ? "󰝟" : "󰕾"
+              tooltipText: Model.neutralizeMarkup(
+                strings.t("controls.volume") + " · "
+                + (root.streamMuted ? "0%" : (Commons.I18n.formatNumber(Math.round(root.streamVolume * 100), 0) + "%"))
+              )
+              foreground: root.volumeOpen ? Commons.Color.accent : keyCatcher.subtle
+              hoverColor: Commons.Color.accent
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              onClicked: root.volumeOpen = !root.volumeOpen
+            }
+
+            PanelActionButton {
               iconText: "󰖯"
-              text: !root.windowExists
-                ? strings.t("window.launch")
-                : (root.windowVisibleOnDesktop
-                  ? strings.t("window.hide")
-                  : strings.t("window.show"))
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(4)
+              tooltipText: Model.neutralizeMarkup(
+                !root.windowExists
+                  ? strings.t("window.launch")
+                  : (root.windowVisibleOnDesktop ? strings.t("window.hide") : strings.t("window.show"))
+              )
+              foreground: root.windowVisibleOnDesktop ? Commons.Color.accent : keyCatcher.subtle
+              hoverColor: Commons.Color.accent
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: {
                 if (!root.windowExists) {
                   root.launchInBackground()
@@ -752,21 +867,14 @@ BarWidget {
             }
           }
 
-          // ---- Setup banner when Chrome extension isn't active yet ----
-          BorderSurface {
+          // ---- One-line setup/restart notice when bridge isn't active yet ----
+          Column {
             visible: (root.needsExtensionSetup || root.needsChromeRestart) && !root.bridgeConnected
             width: parent.width
-            radius: Style.cornerRadius
-            color: Style.normalFillFor(keyCatcher.fg, Commons.Color.accent)
-            borderSpec: Border.controlSpec("normal", keyCatcher.fg, Commons.Color.accent)
-            implicitHeight: restartRow.implicitHeight + Style.space(16)
+            spacing: Style.space(6)
 
             RowLayout {
-              id: restartRow
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.margins: Style.space(8)
+              width: parent.width
               spacing: Style.space(8)
 
               PlainText {
@@ -780,7 +888,8 @@ BarWidget {
               }
 
               Button {
-                bordered: true
+                bordered: false
+                selected: true
                 foreground: keyCatcher.fg
                 fontSize: Style.font.caption
                 text: root.needsExtensionSetup
@@ -800,70 +909,69 @@ BarWidget {
                 }
               }
             }
-          }
 
-          // ---- Empty / Launch Hero when nothing playing & window closed ----
-          BorderSurface {
-            visible: !root.hasTrack && !root.windowExists
-            width: parent.width
-            radius: Style.cornerRadius
-            color: Style.normalFillFor(keyCatcher.fg, Commons.Color.accent)
-            borderSpec: Border.controlSpec("normal", keyCatcher.fg, Commons.Color.accent)
-            implicitHeight: startHeroCol.implicitHeight + Style.space(20)
-
-            Column {
-              id: startHeroCol
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              anchors.margins: Style.space(12)
-              spacing: Style.space(8)
-
-              PlainText {
-                width: parent.width
-                text: strings.t("hero.startTitle")
-                color: keyCatcher.fg
-                font.pixelSize: Style.font.subtitle
-                font.bold: true
-                elide: Text.ElideRight
-              }
-
-              PlainText {
-                width: parent.width
-                text: strings.t("hero.startHint")
-                color: keyCatcher.subtle
-                font.pixelSize: Style.font.bodySmall
-                wrapMode: Text.WordWrap
-              }
-
-              Button {
-                bordered: true
-                selected: true
-                foreground: keyCatcher.fg
-                iconText: "󰐊"
-                text: strings.t("window.launch")
-                onClicked: root.launchInBackground()
-              }
+            Rectangle {
+              width: parent.width
+              height: Style.spacing.hairline
+              color: keyCatcher.fg
+              opacity: 0.10
             }
           }
 
-          // ---- Now Playing Hero ----
+          // ---- Calm empty state when Spotify isn't open ----
+          Column {
+            visible: !root.hasTrack && !root.windowExists
+            width: parent.width
+            spacing: Style.space(8)
+
+            PlainText {
+              width: parent.width
+              text: strings.t("hero.startTitle")
+              color: keyCatcher.fg
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              elide: Text.ElideRight
+            }
+
+            PlainText {
+              width: parent.width
+              text: strings.t("hero.startHint")
+              color: keyCatcher.subtle
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            Button {
+              bordered: false
+              selected: true
+              foreground: keyCatcher.fg
+              iconText: "󰐊"
+              text: strings.t("window.launch")
+              onClicked: root.launchInBackground()
+            }
+          }
+
+          // ---- Clean Now Playing Hero (omarchy.media style, no boxed borders) ----
           RowLayout {
             visible: root.hasTrack || root.windowExists
             width: parent.width
             spacing: Style.space(10)
 
-            BorderSurface {
-              Layout.preferredWidth: Style.space(64)
-              Layout.preferredHeight: Style.space(64)
-              radius: Style.spacing.labelGap
-              color: Style.normalFillFor(keyCatcher.fg, Commons.Color.accent)
-              borderSpec: Border.controlSpec("normal", keyCatcher.fg, Commons.Color.accent)
+            Item {
+              Layout.preferredWidth: Style.space(52)
+              Layout.preferredHeight: Style.space(52)
+              clip: true
+
+              Rectangle {
+                anchors.fill: parent
+                radius: Style.spacing.labelGap
+                color: Qt.rgba(keyCatcher.fg.r, keyCatcher.fg.g, keyCatcher.fg.b, 0.06)
+                visible: coverArt.status !== Image.Ready
+              }
 
               SizedImage {
                 id: coverArt
                 anchors.fill: parent
-                anchors.margins: Style.space(2)
                 crop: true
                 cache: true
                 url: panel.visible && root.panelOpened ? root.displayArtUrl : ""
@@ -875,7 +983,7 @@ BarWidget {
                 visible: coverArt.status !== Image.Ready
                 text: "󰝚"
                 color: keyCatcher.subtle
-                font.pixelSize: Style.font.displayLarge
+                font.pixelSize: Style.font.iconLarge
               }
             }
 
@@ -886,47 +994,37 @@ BarWidget {
               PlainText {
                 width: parent.width
                 text: root.displayTitle || (root.bridgeState.loggedIn ? strings.t("hero.readyHint") : strings.t("hero.loginHint"))
-                color: keyCatcher.fg
-                font.pixelSize: Style.font.subtitle
-                font.bold: true
-                elide: Text.ElideRight
+                color: root.hasTrack ? keyCatcher.fg : keyCatcher.subtle
+                font.pixelSize: root.hasTrack ? Style.font.subtitle : Style.font.body
+                font.bold: root.hasTrack
+                wrapMode: root.hasTrack ? Text.NoWrap : Text.WordWrap
+                elide: root.hasTrack ? Text.ElideRight : Text.ElideNone
               }
 
               PlainText {
-                visible: text !== ""
+                readonly property string metaLine: root.displayArtist + (root.displayAlbum && root.displayAlbum !== root.displayArtist ? (root.displayArtist ? " · " + root.displayAlbum : root.displayAlbum) : "")
+                visible: metaLine !== ""
                 width: parent.width
-                text: root.displayArtist
+                text: metaLine
                 color: keyCatcher.subtle
                 font.pixelSize: Style.font.bodySmall
                 elide: Text.ElideRight
               }
-
-              PlainText {
-                visible: text !== ""
-                width: parent.width
-                text: root.displayAlbum
-                color: keyCatcher.mutedText
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-              }
             }
 
-            Button {
+            PanelActionButton {
               visible: root.hasTrack
-              bordered: false
-              selected: root.bridgeState.liked
-              foreground: root.bridgeState.liked ? Commons.Color.accent : keyCatcher.fg
               iconText: root.bridgeState.liked ? "󰋑" : "󰋕"
-              tooltipText: strings.t("controls.like")
+              tooltipText: Model.neutralizeMarkup(strings.t("controls.like"))
+              foreground: root.bridgeState.liked ? Commons.Color.accent : keyCatcher.fg
+              hoverColor: Commons.Color.accent
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               enabled: root.bridgeConnected && root.bridgeState.capabilities.like === true
-              opacity: enabled ? 1.0 : 0.35
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(6)
               onClicked: root.enqueueRpc("toggleLike", {})
             }
           }
 
-          // ---- Seek Slider + Time ----
+          // ---- Seek Slider + Compact Timestamps ----
           Column {
             visible: root.hasTrack
             width: parent.width
@@ -973,83 +1071,87 @@ BarWidget {
             }
           }
 
-          // ---- Transport Controls ----
+          // ---- Clean Borderless Transport Controls ----
           Row {
             visible: root.hasTrack || root.windowExists
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: Style.space(8)
+            spacing: Style.space(10)
             LayoutMirroring.enabled: false
             LayoutMirroring.childrenInherit: true
 
-            Button {
+            PanelActionButton {
+              anchors.verticalCenter: parent.verticalCenter
               iconText: "󰒟"
-              foreground: root.bridgeState.shuffle ? Commons.Color.accent : keyCatcher.fg
-              selected: root.bridgeState.shuffle
-              tooltipText: strings.t("controls.shuffle")
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.spacing.controlPaddingY
+              size: Style.space(26)
+              fontSize: Style.font.bodySmall
+              foreground: root.bridgeState.shuffle ? Commons.Color.accent : keyCatcher.subtle
+              hoverColor: Commons.Color.accent
+              tooltipText: Model.neutralizeMarkup(strings.t("controls.shuffle"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               enabled: root.bridgeConnected && root.bridgeState.capabilities.shuffle === true
-              opacity: enabled ? 1.0 : 0.35
               onClicked: root.enqueueRpc("toggleShuffle", {})
             }
 
-            Button {
+            PanelActionButton {
+              anchors.verticalCenter: parent.verticalCenter
               iconText: "󰒮"
+              size: Style.space(30)
+              fontSize: Style.font.iconLarge
               foreground: keyCatcher.fg
-              horizontalPadding: Style.spacing.controlPaddingX
-              verticalPadding: Style.spacing.controlPaddingY
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               enabled: !!(root.activePlayer && root.activePlayer.canGoPrevious) || root.bridgeConnected
-              opacity: enabled ? 1.0 : 0.4
               onClicked: root.skipPrevious()
             }
 
             Button {
+              anchors.verticalCenter: parent.verticalCenter
               iconText: root.isPlaying ? "󰏤" : "󰐊"
-              bordered: true
+              bordered: false
               selected: root.isPlaying
               foreground: keyCatcher.fg
-              horizontalPadding: Style.spacing.panelGap
-              verticalPadding: Style.spacing.controlPaddingY
+              horizontalPadding: Style.space(10)
+              verticalPadding: Style.space(5)
               iconSize: Style.font.iconLarge
               enabled: !!root.activePlayer || root.bridgeConnected || !root.windowExists
               onClicked: root.togglePlayback()
             }
 
-            Button {
+            PanelActionButton {
+              anchors.verticalCenter: parent.verticalCenter
               iconText: "󰒭"
+              size: Style.space(30)
+              fontSize: Style.font.iconLarge
               foreground: keyCatcher.fg
-              horizontalPadding: Style.spacing.controlPaddingX
-              verticalPadding: Style.spacing.controlPaddingY
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               enabled: !!(root.activePlayer && root.activePlayer.canGoNext) || root.bridgeConnected
-              opacity: enabled ? 1.0 : 0.4
               onClicked: root.skipNext()
             }
 
-            Button {
+            PanelActionButton {
+              anchors.verticalCenter: parent.verticalCenter
               iconText: root.bridgeState.repeat === "track" ? "󰑘" : "󰑖"
-              foreground: root.bridgeState.repeat !== "off" ? Commons.Color.accent : keyCatcher.fg
-              selected: root.bridgeState.repeat !== "off"
-              tooltipText: strings.t("controls.repeat")
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.spacing.controlPaddingY
+              size: Style.space(26)
+              fontSize: Style.font.bodySmall
+              foreground: root.bridgeState.repeat !== "off" ? Commons.Color.accent : keyCatcher.subtle
+              hoverColor: Commons.Color.accent
+              tooltipText: Model.neutralizeMarkup(strings.t("controls.repeat"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               enabled: root.bridgeConnected && root.bridgeState.capabilities.repeat === true
-              opacity: enabled ? 1.0 : 0.35
               onClicked: root.enqueueRpc("cycleRepeat", {})
             }
           }
 
-          // ---- Chrome Audio Stream Volume ----
+          // ---- Optional Stream Volume Slider (toggled via top speaker icon) ----
           RowLayout {
-            visible: root.activeStream !== null
+            visible: root.volumeOpen && root.activeStream !== null
             width: parent.width
             spacing: Style.space(6)
 
-            Button {
+            PanelActionButton {
               iconText: root.streamMuted || root.streamVolume <= 0.005 ? "󰝟" : "󰕾"
-              foreground: keyCatcher.fg
-              tooltipText: strings.t("controls.volume")
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(4)
+              foreground: root.streamMuted ? Commons.Color.urgent : keyCatcher.subtle
+              tooltipText: Model.neutralizeMarkup(strings.t("controls.volume"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: root.toggleStreamMute()
             }
 
@@ -1066,7 +1168,7 @@ BarWidget {
             }
 
             PlainText {
-              Layout.preferredWidth: Style.space(34)
+              Layout.preferredWidth: Style.space(32)
               horizontalAlignment: Text.AlignRight
               text: root.streamMuted ? "0%" : (Commons.I18n.formatNumber(Math.round(root.streamVolume * 100), 0) + "%")
               color: keyCatcher.mutedText
@@ -1074,67 +1176,73 @@ BarWidget {
             }
           }
 
-          PanelSeparator {
+          // ---- Hairline Divider ----
+          Rectangle {
             visible: root.bridgeConnected
-            foreground: keyCatcher.fg
+            width: parent.width
+            height: Style.spacing.hairline
+            color: keyCatcher.fg
+            opacity: 0.10
           }
 
-          // ---- Bridge Browser Tabs (Library / Search / Queue) ----
+          // ---- Clean Text Tabs with Subtle Underline ----
           RowLayout {
             visible: root.bridgeConnected
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(14)
 
             Row {
-              spacing: Style.space(4)
               Layout.fillWidth: true
+              spacing: Style.space(14)
 
-              Button {
-                bordered: true
-                selected: root.activeTab === "library"
-                foreground: keyCatcher.fg
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                iconText: "󰌱"
-                text: strings.t("tabs.library")
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(4)
-                onClicked: keyCatcher.switchTab("library")
-              }
+              Repeater {
+                model: [
+                  { id: "library", label: strings.t("tabs.library") },
+                  { id: "search", label: strings.t("tabs.search") },
+                  { id: "queue", label: strings.t("tabs.queue") }
+                ]
 
-              Button {
-                bordered: true
-                selected: root.activeTab === "search"
-                foreground: keyCatcher.fg
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                iconText: "󰍉"
-                text: strings.t("tabs.search")
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(4)
-                onClicked: keyCatcher.switchTab("search")
-              }
+                Item {
+                  required property var modelData
+                  readonly property bool isTabActive: root.activeTab === modelData.id
+                  width: tabLabel.implicitWidth
+                  height: tabLabel.implicitHeight + Style.space(6)
 
-              Button {
-                bordered: true
-                selected: root.activeTab === "queue"
-                foreground: keyCatcher.fg
-                fontSize: Style.font.caption
-                iconSize: Style.font.bodySmall
-                iconText: "󰐑"
-                text: strings.t("tabs.queue")
-                horizontalPadding: Style.space(8)
-                verticalPadding: Style.space(4)
-                onClicked: keyCatcher.switchTab("queue")
+                  PlainText {
+                    id: tabLabel
+                    anchors.top: parent.top
+                    text: modelData.label
+                    color: isTabActive ? keyCatcher.fg : (tabMouse.containsMouse ? keyCatcher.subtle : keyCatcher.mutedText)
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: isTabActive
+                  }
+
+                  Rectangle {
+                    visible: isTabActive
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 2
+                    radius: 1
+                    color: Commons.Color.accent
+                  }
+
+                  MouseArea {
+                    id: tabMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: keyCatcher.switchTab(modelData.id)
+                  }
+                }
               }
             }
 
-            Button {
+            PanelActionButton {
               iconText: "󰑐"
-              foreground: keyCatcher.subtle
-              tooltipText: strings.t("library.refresh")
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(4)
+              foreground: keyCatcher.mutedText
+              tooltipText: Model.neutralizeMarkup(strings.t("library.refresh"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: {
                 if (root.activeTab === "library") {
                   if (root.currentContext) root.openContextCached(root.currentContext.href, root.currentContext.title, -1, true)
@@ -1148,7 +1256,7 @@ BarWidget {
             }
           }
 
-          // ---- Search Bar ----
+          // ---- Search Input ----
           RowLayout {
             visible: root.bridgeConnected && root.activeTab === "search"
             width: parent.width
@@ -1179,12 +1287,11 @@ BarWidget {
               }
             }
 
-            Button {
+            PanelActionButton {
               visible: searchInput.text !== ""
               iconText: "󰅖"
               foreground: keyCatcher.subtle
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(6)
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: {
                 searchInput.text = ""
                 root.triggerSearch("")
@@ -1193,20 +1300,17 @@ BarWidget {
             }
           }
 
-          // ---- Drill-down Playlist Header ----
+          // ---- Minimal Drill-down Playlist Header ----
           RowLayout {
             visible: root.bridgeConnected && root.activeTab === "library" && root.currentContext !== null
             width: parent.width
             spacing: Style.space(6)
 
-            Button {
-              bordered: true
-              foreground: keyCatcher.fg
-              fontSize: Style.font.caption
+            PanelActionButton {
               iconText: "󰁍"
-              text: strings.t("library.back")
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(4)
+              foreground: keyCatcher.subtle
+              tooltipText: Model.neutralizeMarkup(strings.t("library.back"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: root.currentContext = null
             }
 
@@ -1219,15 +1323,12 @@ BarWidget {
               elide: Text.ElideRight
             }
 
-            Button {
-              bordered: true
-              selected: true
-              foreground: keyCatcher.fg
-              fontSize: Style.font.caption
+            PanelActionButton {
               iconText: "󰐊"
-              text: strings.t("library.playPlaylist")
-              horizontalPadding: Style.space(8)
-              verticalPadding: Style.space(4)
+              foreground: Commons.Color.accent
+              hoverColor: Commons.Color.accent
+              tooltipText: Model.neutralizeMarkup(strings.t("library.playPlaylist"))
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               onClicked: if (root.currentContext) {
                 root.enqueueRpc("playContext", {
                   href: root.currentContext.href,
@@ -1242,7 +1343,7 @@ BarWidget {
           Item {
             visible: root.bridgeConnected
             width: parent.width
-            height: Math.min(Style.space(260), Math.max(Style.space(64), browserCol.implicitHeight))
+            height: Math.min(Style.space(224), Math.max(Style.space(52), browserCol.implicitHeight))
 
             Flickable {
               id: browserFlick
@@ -1258,7 +1359,7 @@ BarWidget {
               Column {
                 id: browserCol
                 width: browserFlick.width
-                spacing: Style.space(4)
+                spacing: Style.space(2)
 
                 // -- Error status --
                 PlainText {
@@ -1283,26 +1384,30 @@ BarWidget {
                 Repeater {
                   model: (root.activeTab === "library" && root.currentContext === null) ? root.libraryItems : []
 
-                  BorderSurface {
+                  Rectangle {
                     required property var modelData
                     width: browserCol.width
-                    height: Style.space(42)
-                    radius: Style.spacing.labelGap
-                    color: libHover.containsMouse ? keyCatcher.trackFill : "transparent"
-                    borderSpec: Border.none()
+                    height: Style.space(38)
+                    radius: Style.cornerRadius
+                    color: libHover.containsMouse ? keyCatcher.hoverFill : "transparent"
 
                     RowLayout {
                       anchors.fill: parent
-                      anchors.leftMargin: Style.space(6)
-                      anchors.rightMargin: Style.space(6)
+                      anchors.leftMargin: Style.space(4)
+                      anchors.rightMargin: Style.space(4)
                       spacing: Style.space(8)
 
-                      BorderSurface {
-                        Layout.preferredWidth: Style.space(30)
-                        Layout.preferredHeight: Style.space(30)
-                        radius: Style.spacing.labelGap
-                        color: Style.normalFillFor(keyCatcher.fg, Commons.Color.accent)
-                        borderSpec: Border.none()
+                      Item {
+                        Layout.preferredWidth: Style.space(28)
+                        Layout.preferredHeight: Style.space(28)
+                        clip: true
+
+                        Rectangle {
+                          anchors.fill: parent
+                          radius: Style.spacing.labelGap
+                          color: Qt.rgba(keyCatcher.fg.r, keyCatcher.fg.g, keyCatcher.fg.b, 0.06)
+                          visible: libThumb.status !== Image.Ready
+                        }
 
                         SizedImage {
                           id: libThumb
@@ -1318,13 +1423,22 @@ BarWidget {
                           visible: libThumb.status !== Image.Ready
                           text: modelData.kind === "liked" ? "󰋑" : "󰌱"
                           color: keyCatcher.subtle
-                          font.pixelSize: Style.font.body
+                          font.pixelSize: Style.font.bodySmall
                         }
                       }
 
                       Column {
                         Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
                         spacing: 0
+
+                        readonly property string subLabel: {
+                          var rawSub = String(modelData.subtitle || "")
+                          if (rawSub && rawSub.toLowerCase() !== String(modelData.title || "").toLowerCase()) return rawSub
+                          var kindText = root.kindLabel(modelData.kind)
+                          if (modelData.kind === "liked" || String(modelData.title || "").toLowerCase() === kindText.toLowerCase()) return ""
+                          return kindText
+                        }
 
                         PlainText {
                           width: parent.width
@@ -1335,19 +1449,23 @@ BarWidget {
                         }
 
                         PlainText {
+                          visible: text !== ""
                           width: parent.width
-                          text: modelData.subtitle || root.kindLabel(modelData.kind)
+                          text: parent.subLabel
                           color: keyCatcher.mutedText
                           font.pixelSize: Style.font.caption
                           elide: Text.ElideRight
                         }
                       }
 
-                      Button {
+                      PanelActionButton {
                         iconText: "󰐊"
-                        foreground: keyCatcher.fg
-                        horizontalPadding: Style.space(6)
-                        verticalPadding: Style.space(4)
+                        foreground: Commons.Color.accent
+                        hoverColor: Commons.Color.accent
+                        tooltipText: Model.neutralizeMarkup(strings.t("library.playPlaylist"))
+                        fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+                        opacity: libHover.containsMouse ? 0.95 : 0.0
+                        Behavior on opacity { NumberAnimation { duration: Style.duration(100) } }
                         onClicked: root.enqueueRpc("playContext", {
                           href: modelData.href,
                           title: modelData.title,
@@ -1360,7 +1478,7 @@ BarWidget {
                     MouseArea {
                       id: libHover
                       anchors.fill: parent
-                      anchors.rightMargin: Style.space(34)
+                      anchors.rightMargin: Style.space(28)
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
                       onClicked: root.openContextCached(modelData.href, modelData.title, modelData.rowIndex, false)
@@ -1384,7 +1502,8 @@ BarWidget {
                     fg: keyCatcher.fg
                     subtle: keyCatcher.subtle
                     mutedText: keyCatcher.mutedText
-                    trackFill: keyCatcher.trackFill
+                    hoverFill: keyCatcher.hoverFill
+                    activeTrackFill: keyCatcher.activeTrackFill
                     showArt: panel.visible && root.panelOpened && (y + height >= browserFlick.contentY - Style.space(180)) && (y <= browserFlick.contentY + browserFlick.height + Style.space(180))
                     width: browserCol.width
                     onPlayClicked: function(item) {
@@ -1435,28 +1554,57 @@ BarWidget {
                 PlainText {
                   visible: root.activeTab === "search" && !root.searchLoading && root.searchResults.collections.length > 0
                   width: parent.width
-                  text: strings.t("search.collections")
-                  color: keyCatcher.subtle
+                  text: strings.t("search.collections").toUpperCase()
+                  color: keyCatcher.mutedText
                   font.pixelSize: Style.font.caption
                   font.bold: true
+                  font.letterSpacing: 0.8
+                  topPadding: Style.space(2)
+                  bottomPadding: Style.space(2)
                 }
 
-                Flow {
-                  visible: root.activeTab === "search" && !root.searchLoading && root.searchResults.collections.length > 0
-                  width: parent.width
-                  spacing: Style.space(4)
+                Repeater {
+                  model: (root.activeTab === "search" && !root.searchLoading) ? root.searchResults.collections : []
 
-                  Repeater {
-                    model: root.activeTab === "search" ? root.searchResults.collections : []
+                  Rectangle {
+                    required property var modelData
+                    width: browserCol.width
+                    height: Style.space(34)
+                    radius: Style.cornerRadius
+                    color: colHover.containsMouse ? keyCatcher.hoverFill : "transparent"
 
-                    Button {
-                      required property var modelData
-                      bordered: true
-                      foreground: keyCatcher.fg
-                      fontSize: Style.font.caption
-                      text: Model.neutralizeMarkup(modelData.title)
-                      horizontalPadding: Style.space(8)
-                      verticalPadding: Style.space(4)
+                    RowLayout {
+                      anchors.fill: parent
+                      anchors.leftMargin: Style.space(4)
+                      anchors.rightMargin: Style.space(6)
+                      spacing: Style.space(8)
+
+                      PlainText {
+                        text: modelData.kind === "artist" ? "󰠃" : "󰌱"
+                        color: keyCatcher.subtle
+                        font.pixelSize: Style.font.bodySmall
+                      }
+
+                      PlainText {
+                        Layout.fillWidth: true
+                        text: Model.neutralizeMarkup(modelData.title)
+                        color: keyCatcher.fg
+                        font.pixelSize: Style.font.bodySmall
+                        elide: Text.ElideRight
+                      }
+
+                      PlainText {
+                        text: root.kindLabel(modelData.kind)
+                        color: keyCatcher.mutedText
+                        font.pixelSize: Style.font.caption
+                      }
+                    }
+
+                    MouseArea {
+                      id: colHover
+                      anchors.fill: parent
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
                       onClicked: {
                         root.activeTab = "library"
                         root.openContextCached(modelData.href, modelData.title, -1, false)
@@ -1468,10 +1616,13 @@ BarWidget {
                 PlainText {
                   visible: root.activeTab === "search" && !root.searchLoading && root.searchResults.tracks.length > 0
                   width: parent.width
-                  text: strings.t("search.tracks")
-                  color: keyCatcher.subtle
+                  text: strings.t("search.tracks").toUpperCase()
+                  color: keyCatcher.mutedText
                   font.pixelSize: Style.font.caption
                   font.bold: true
+                  font.letterSpacing: 0.8
+                  topPadding: Style.space(4)
+                  bottomPadding: Style.space(2)
                 }
 
                 Repeater {
@@ -1481,7 +1632,8 @@ BarWidget {
                     fg: keyCatcher.fg
                     subtle: keyCatcher.subtle
                     mutedText: keyCatcher.mutedText
-                    trackFill: keyCatcher.trackFill
+                    hoverFill: keyCatcher.hoverFill
+                    activeTrackFill: keyCatcher.activeTrackFill
                     showArt: panel.visible && root.panelOpened && (y + height >= browserFlick.contentY - Style.space(180)) && (y <= browserFlick.contentY + browserFlick.height + Style.space(180))
                     width: browserCol.width
                     onPlayClicked: function(item) {
@@ -1513,7 +1665,8 @@ BarWidget {
                     fg: keyCatcher.fg
                     subtle: keyCatcher.subtle
                     mutedText: keyCatcher.mutedText
-                    trackFill: keyCatcher.trackFill
+                    hoverFill: keyCatcher.hoverFill
+                    activeTrackFill: keyCatcher.activeTrackFill
                     showArt: panel.visible && root.panelOpened && (y + height >= browserFlick.contentY - Style.space(180)) && (y <= browserFlick.contentY + browserFlick.height + Style.space(180))
                     width: browserCol.width
                     onPlayClicked: function(item) {
@@ -1534,35 +1687,40 @@ BarWidget {
     }
   }
 
-  component TrackRowItem: BorderSurface {
+  component TrackRowItem: Rectangle {
     id: trackItem
     required property var modelData
     readonly property var track: modelData
     required property color fg
     required property color subtle
     required property color mutedText
-    required property color trackFill
+    required property color hoverFill
+    required property color activeTrackFill
     property bool showArt: false
     readonly property bool isActiveTrack: track.isPlaying || (root.displayTitle !== "" && track.title.toLowerCase() === root.displayTitle.toLowerCase())
     signal playClicked(var item)
 
-    height: Style.space(38)
-    radius: Style.spacing.labelGap
-    color: rowMouse.containsMouse || isActiveTrack ? trackFill : "transparent"
-    borderSpec: Border.none()
+    height: Style.space(36)
+    radius: Style.cornerRadius
+    color: rowMouse.containsMouse ? hoverFill : (isActiveTrack ? activeTrackFill : "transparent")
 
     RowLayout {
       anchors.fill: parent
-      anchors.leftMargin: Style.space(6)
+      anchors.leftMargin: Style.space(4)
       anchors.rightMargin: Style.space(6)
       spacing: Style.space(8)
 
-      BorderSurface {
-        Layout.preferredWidth: Style.space(26)
-        Layout.preferredHeight: Style.space(26)
-        radius: Style.spacing.labelGap
-        color: Style.normalFillFor(trackItem.fg, Commons.Color.accent)
-        borderSpec: Border.none()
+      Item {
+        Layout.preferredWidth: Style.space(24)
+        Layout.preferredHeight: Style.space(24)
+        clip: true
+
+        Rectangle {
+          anchors.fill: parent
+          radius: Style.spacing.labelGap
+          color: Qt.rgba(trackItem.fg.r, trackItem.fg.g, trackItem.fg.b, 0.05)
+          visible: trackThumb.status !== Image.Ready
+        }
 
         SizedImage {
           id: trackThumb

@@ -34,6 +34,7 @@ def main():
         ("config/systemd/user/easyeffects.service", ".config/systemd/user/easyeffects.service"),
         ("local/bin/omarchy-download", ".local/bin/omarchy-download"),
         ("local/bin/han-spotify-bridge-host", ".local/bin/han-spotify-bridge-host"),
+        ("local/bin/han-spotify-bridge-install", ".local/bin/han-spotify-bridge-install"),
         ("local/bin/agyd", ".local/bin/agyd"),
         ("local/bin/oc", ".local/bin/oc"),
         ("local/bin/oca", ".local/bin/oca"),

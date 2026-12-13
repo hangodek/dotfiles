@@ -1,6 +1,6 @@
 (() => {
-  if (window.__hanSpotifyPageHookVersion === "1.4.2") return;
-  window.__hanSpotifyPageHookVersion = "1.4.2";
+  if (window.__hanSpotifyPageHookVersion === "1.5.1") return;
+  window.__hanSpotifyPageHookVersion = "1.5.1";
 
   const ALLOWED_HOSTS = new Set([
     "api-partner.spotify.com",
@@ -493,10 +493,38 @@
     return { playerAPI, platform };
   };
 
+  function getRegistryService(name) {
+    try {
+      const { platform } = window.__hanSpotifyFindServices();
+      const map = platform?.getRegistry?.()?._map;
+      if (!(map instanceof Map)) return undefined;
+      for (const [sym, val] of map.entries()) {
+        if (String(sym?.description || sym?.name || "") === name) {
+          return val && typeof val === "object" && "instance" in val ? val.instance : val;
+        }
+      }
+    } catch (_e) {}
+    return undefined;
+  }
+
+  function uriToHref(uri) {
+    if (typeof uri !== "string") return "";
+    const parts = uri.split(":");
+    if (parts.length >= 3 && parts[0] === "spotify") {
+      const kind = parts[1];
+      const id = parts[2];
+      if (!id) return "";
+      if (kind === "playlist" || kind === "album" || kind === "artist" || kind === "show" || kind === "episode" || kind === "track") {
+        return `/${kind}/${id}`;
+      }
+    }
+    return "";
+  }
+
   function contextHrefToUri(contextHref, playerAPI) {
     if (!contextHref) return "";
     if (contextHref === "/collection/tracks") {
-      return (playerAPI && playerAPI._likedSongsUri) || "spotify:collection:tracks";
+      return (playerAPI && playerAPI._likedSongsUri) || getRegistryService("LibraryLikedSongsUri") || "spotify:collection:tracks";
     }
     const parts = String(contextHref).split("?")[0].split("/").filter(Boolean);
     if (parts.length >= 2 && (parts[0] === "playlist" || parts[0] === "album" || parts[0] === "artist" || parts[0] === "show")) {
@@ -604,13 +632,194 @@
     }
   }
 
+  function mapTrackItems(rawItems, limit = 300) {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(rawItems)) return out;
+    for (let i = 0; i < rawItems.length && out.length < limit; i++) {
+      const item = rawItems[i];
+      const parsed = trackFromNode(item);
+      if (!parsed) continue;
+      const uid = String(item?.uid || parsed.uid || "").slice(0, 80);
+      const dedupeKey = uid ? `${parsed.href}:${uid}` : `${parsed.href}:${i}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push({
+        index: out.length,
+        ariaRowIndex: -1,
+        ...parsed,
+        uid,
+        isPlaying: false,
+      });
+    }
+    return out;
+  }
+
+  function extractLibraryCover(images) {
+    if (!Array.isArray(images) || images.length === 0) return "";
+    const valid = images
+      .filter((s) => s && typeof s.url === "string" && s.url.startsWith("https://"))
+      .sort((a, b) => (Number(a.width) || 300) - (Number(b.width) || 300));
+    return (valid[0] && valid[0].url) || "";
+  }
+
+  async function handleDirectLibrary() {
+    const reply = (obj) => {
+      window.dispatchEvent(new CustomEvent("han_spotify_direct_library_result", { detail: JSON.stringify(obj) }));
+    };
+    try {
+      const libApi = getRegistryService("LibraryAPI");
+      const rootApi = getRegistryService("RootlistAPI");
+      let rawItems = [];
+      let fromApi = false;
+
+      if (libApi && typeof libApi.getContents === "function") {
+        fromApi = true;
+        const res = await libApi.getContents({ limit: 45, offset: 0 });
+        if (Array.isArray(res?.items)) rawItems = res.items;
+      }
+      if (rawItems.length === 0 && rootApi && typeof rootApi.getContents === "function") {
+        fromApi = true;
+        const res = await rootApi.getContents({ limit: 45 });
+        if (Array.isArray(res?.items)) rawItems = res.items;
+      }
+
+      if (!fromApi) return reply({ ok: false, error: "no_library_api" });
+
+      const likedEntry = {
+        id: "/collection/tracks",
+        href: "/collection/tracks",
+        rowIndex: -1,
+        title: "Liked Songs",
+        subtitle: "",
+        kind: "liked",
+        art: "https://misc.scdn.co/liked-songs/liked-songs-640.jpg",
+      };
+
+      const collections = [];
+      const seen = new Set(["/collection/tracks"]);
+      const kindMap = { playlist: "playlist", album: "album", artist: "artist", show: "podcast", podcast: "podcast" };
+      for (const item of rawItems) {
+        if (!item || typeof item !== "object" || collections.length >= 44) continue;
+        const itemType = String(item.type || "").toLowerCase();
+        const kind = kindMap[itemType];
+        if (!kind) continue;
+        const href = uriToHref(item.uri);
+        const title = String(item.name || "").trim().slice(0, 90);
+        if (!href || !title || seen.has(href)) continue;
+        seen.add(href);
+        const rawSub = item.owner?.name || item.owner?.displayName || item.artists?.[0]?.name || "";
+        collections.push({
+          id: href,
+          href,
+          rowIndex: -1,
+          title,
+          subtitle: String(rawSub || "").trim().slice(0, 90),
+          kind,
+          art: extractLibraryCover(item.images),
+        });
+      }
+
+      return reply({ ok: true, items: [likedEntry, ...collections], fromApi: true });
+    } catch (e) {
+      return reply({ ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  async function handleDirectContext() {
+    let req = null;
+    try {
+      const raw = document.documentElement.dataset.hanCtxReq || "";
+      delete document.documentElement.dataset.hanCtxReq;
+      req = raw ? JSON.parse(raw) : null;
+    } catch (_e) {}
+    const reqId = String(req?._reqId || "");
+    const reply = (obj) => {
+      window.dispatchEvent(new CustomEvent("han_spotify_direct_context_result", { detail: JSON.stringify(Object.assign({}, obj, { _reqId: reqId })) }));
+    };
+    const href = String(req?.href || "").split("?")[0];
+    const limit = Math.max(1, Math.min(300, Number(req?.limit) || 300));
+    if (!href) return reply({ ok: false, error: "missing_href" });
+
+    try {
+      if (href === "/collection/tracks") {
+        const libApi = getRegistryService("LibraryAPI");
+        if (!libApi || typeof libApi.getTracks !== "function") {
+          return reply({ ok: false, error: "no_library_tracks_api" });
+        }
+        const res = await libApi.getTracks({ limit, offset: 0 });
+        const tracks = mapTrackItems(res?.items, limit);
+        if (tracks.length === 0 && (Number(res?.totalLength) || 0) > 0) {
+          return reply({ ok: false, error: "empty_library_tracks" });
+        }
+        return reply({
+          ok: true,
+          href: "/collection/tracks",
+          title: "Liked Songs",
+          totalCount: Number(res?.totalLength || tracks.length) || tracks.length,
+          tracks,
+        });
+      }
+
+      if (href.startsWith("/playlist/")) {
+        const id = href.slice("/playlist/".length).split("/")[0];
+        if (!id) return reply({ ok: false, error: "invalid_playlist" });
+        const plApi = getRegistryService("PlaylistAPI");
+        if (!plApi || typeof plApi.getContents !== "function") {
+          return reply({ ok: false, error: "no_playlist_api" });
+        }
+        const uri = `spotify:playlist:${id}`;
+        const [meta, contents] = await Promise.all([
+          typeof plApi.getMetadata === "function" ? plApi.getMetadata(uri, {}).catch(() => null) : Promise.resolve(null),
+          plApi.getContents(uri, { limit, offset: 0 }),
+        ]);
+        const tracks = mapTrackItems(contents?.items, limit);
+        if (tracks.length === 0 && (Number(contents?.totalLength) || 0) > 0) {
+          return reply({ ok: false, error: "empty_playlist_contents" });
+        }
+        return reply({
+          ok: true,
+          href,
+          title: String(meta?.name || req?.title || "").trim().slice(0, 100),
+          totalCount: Number(contents?.totalLength || tracks.length) || tracks.length,
+          tracks,
+        });
+      }
+
+      return reply({ ok: false, error: "unsupported_direct_context" });
+    } catch (e) {
+      return reply({ ok: false, error: String(e?.message || e) });
+    }
+  }
+
+  window.__hanSpotifyHandlers = {
+    directPlay: handleDirectPlay,
+    directNav: handleDirectNav,
+    directQueue: handleDirectQueue,
+    directLibrary: handleDirectLibrary,
+    directContext: handleDirectContext,
+  };
+
   if (!window.__hanSpotifyServiceListenersAdded) {
     window.__hanSpotifyServiceListenersAdded = true;
     window.addEventListener("han_spotify_direct_play", () => {
-      void handleDirectPlay();
+      void window.__hanSpotifyHandlers?.directPlay?.();
     });
-    window.addEventListener("han_spotify_direct_nav", handleDirectNav);
-    window.addEventListener("han_spotify_direct_queue", handleDirectQueue);
+    window.addEventListener("han_spotify_direct_nav", () => {
+      window.__hanSpotifyHandlers?.directNav?.();
+    });
+    window.addEventListener("han_spotify_direct_queue", () => {
+      window.__hanSpotifyHandlers?.directQueue?.();
+    });
+  }
+  if (!window.__hanSpotifyDirectApiListenersAdded) {
+    window.__hanSpotifyDirectApiListenersAdded = true;
+    window.addEventListener("han_spotify_direct_library", () => {
+      void window.__hanSpotifyHandlers?.directLibrary?.();
+    });
+    window.addEventListener("han_spotify_direct_context", () => {
+      void window.__hanSpotifyHandlers?.directContext?.();
+    });
   }
 
   if (!window.__hanSpotifyFiberListenerAdded) {

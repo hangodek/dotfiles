@@ -21,14 +21,79 @@ def sock_path() -> str:
     return os.path.join(runtime_dir(), "han-spotify-bridge.sock")
 
 
+def socket_is_alive(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(0.25)
+    try:
+        sock.connect(path)
+        return True
+    except ConnectionRefusedError:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return False
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
 EXTENSION_ID = "fiodbbhllgnhclgnicidlmpgffagkahi"
+CHROME_POLICY_FILE = "/etc/opt/chrome/policies/managed/han-spotify.json"
+SYSTEM_CRX_FILE = "/usr/local/share/han-spotify-bridge/han-spotify-bridge.crx"
+SYSTEM_UPDATES_XML = "/usr/local/share/han-spotify-bridge/updates.xml"
 
 
-def extension_registered_in_chrome_profile(profile_dir: str | None = None) -> bool:
+def read_policy_extension_id(policy_file: str = CHROME_POLICY_FILE) -> str | None:
+    try:
+        with open(policy_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    for entry in data.get("ExtensionInstallForcelist") or []:
+        if not isinstance(entry, str) or ";" not in entry:
+            continue
+        ext_id, url = entry.split(";", 1)
+        if len(ext_id) == 32 and ext_id.isalpha() and "han-spotify-bridge" in url:
+            return ext_id
+    return None
+
+
+def known_extension_ids(policy_file: str = CHROME_POLICY_FILE, ext_id_file: str | None = None) -> list[str]:
+    ids: list[str] = []
+    pol_id = read_policy_extension_id(policy_file)
+    if pol_id:
+        ids.append(pol_id)
+    local_id_path = ext_id_file or os.path.expanduser("~/.local/share/han-spotify-bridge/extension-id")
+    try:
+        with open(local_id_path, "r", encoding="utf-8") as f:
+            raw_id = f.read().strip()
+        if len(raw_id) == 32 and raw_id.isalpha() and raw_id not in ids:
+            ids.append(raw_id)
+    except OSError:
+        pass
+    if EXTENSION_ID not in ids:
+        ids.append(EXTENSION_ID)
+    return ids
+
+
+def policy_extension_installed(
+    policy_file: str = CHROME_POLICY_FILE,
+    crx_file: str = SYSTEM_CRX_FILE,
+    updates_file: str = SYSTEM_UPDATES_XML,
+) -> bool:
+    return bool(read_policy_extension_id(policy_file)) and os.path.isfile(crx_file) and os.path.isfile(updates_file)
+
+
+def extension_registered_in_chrome_profile(profile_dir: str | None = None, ext_ids: list[str] | None = None) -> bool:
     """Check Chrome Preferences / Secure Preferences for an enabled Han Spotify Bridge install."""
     base = profile_dir or os.path.expanduser("~/.config/google-chrome")
     if not os.path.isdir(base):
         return False
+    candidates = ext_ids if ext_ids is not None else known_extension_ids()
     for prof in ("Default", "Profile 1", "Profile 2"):
         for fname in ("Preferences", "Secure Preferences"):
             fpath = os.path.join(base, prof, fname)
@@ -38,12 +103,13 @@ def extension_registered_in_chrome_profile(profile_dir: str | None = None) -> bo
             except Exception:
                 continue
             exts = (data.get("extensions") or {}).get("settings") or {}
-            entry = exts.get(EXTENSION_ID)
-            if isinstance(entry, dict):
-                reasons = entry.get("disable_reasons")
-                state = entry.get("state")
-                if (reasons is None or reasons == []) and (state is None or state == 1):
-                    return True
+            for eid in candidates:
+                entry = exts.get(eid)
+                if isinstance(entry, dict):
+                    reasons = entry.get("disable_reasons")
+                    state = entry.get("state")
+                    if (reasons is None or reasons == []) and (state is None or state == 1):
+                        return True
     return False
 
 
@@ -73,7 +139,7 @@ def parse_chrome_cmdline(raw: bytes) -> tuple[bool, bool, bool]:
 
 
 def chrome_extension_status() -> dict:
-    """Inspect running Chrome/Chromium & profile Preferences to tell whether extension is actually loaded."""
+    """Inspect running Chrome/Chromium, policy CRX, & profile Preferences to tell whether extension is loaded."""
     chrome_running = False
     branded_chrome = False
     flag_loaded = False
@@ -100,10 +166,12 @@ def chrome_extension_status() -> dict:
     except OSError:
         pass
 
+    policy_loaded = policy_extension_installed()
     profile_loaded = extension_registered_in_chrome_profile() if (branded_chrome or os.path.isdir(os.path.expanduser("~/.config/google-chrome"))) else False
-    # Branded Google Chrome ignores --load-extension; it only honors Load unpacked / policy CRX in Preferences.
-    extension_loaded = profile_loaded if branded_chrome else (flag_loaded or profile_loaded)
-    needs_unpacked_setup = branded_chrome and not profile_loaded and not os.path.exists(sock_path())
+    any_loaded = policy_loaded or profile_loaded
+    # Branded Google Chrome ignores --load-extension; it honors Managed Policy CRX or Load unpacked.
+    extension_loaded = any_loaded if branded_chrome else (flag_loaded or any_loaded)
+    needs_unpacked_setup = branded_chrome and not any_loaded and not os.path.exists(sock_path())
     needs_restart = (not branded_chrome) and chrome_running and not flag_loaded
 
     return {
@@ -241,7 +309,7 @@ def get_status() -> dict:
     win = find_spotify_window()
     ext = chrome_extension_status()
     sp = sock_path()
-    bridge_sock = os.path.exists(sp)
+    bridge_sock = socket_is_alive(sp)
     return {
         "windowExists": win is not None,
         "windowAddress": str(win.get("address") or "") if win else "",
@@ -353,7 +421,7 @@ def cmd_rpc(method: str, params_json: str = "{}") -> dict:
         params = {}
 
     sp = sock_path()
-    if not os.path.exists(sp):
+    if not socket_is_alive(sp):
         return {"ok": False, "error": "bridge_offline", "status": get_status()}
 
     timeout_sec = 10.0 if method == "openContext" else (7.0 if method in ("search", "playContext", "playRow", "getQueue") else 3.0)

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""
+Clean-install packager and Google Chrome Managed Policy installer for han-spotify-bridge.
+Generates a local signing key outside dotfiles, builds a signed CRX3 + updates.xml,
+configures Chrome NativeMessagingHosts, and installs /etc/opt/chrome/policies/managed/han-spotify.json.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import xml.sax.saxutils as xml_escape
+import zipfile
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+LEGACY_UNPACKED_ID = "fiodbbhllgnhclgnicidlmpgffagkahi"
+HOST_NAME = "com.han.spotify_bridge"
+SYSTEM_CRX_DIR = Path("/usr/local/share/han-spotify-bridge")
+SYSTEM_CRX_PATH = SYSTEM_CRX_DIR / "han-spotify-bridge.crx"
+SYSTEM_UPDATES_PATH = SYSTEM_CRX_DIR / "updates.xml"
+CHROME_POLICY_DIR = Path("/etc/opt/chrome/policies/managed")
+CHROME_POLICY_PATH = CHROME_POLICY_DIR / "han-spotify.json"
+
+
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            break
+    return bytes(out)
+
+
+def _pb_bytes(field_no: int, data: bytes) -> bytes:
+    return _varint((field_no << 3) | 2) + _varint(len(data)) + data
+
+
+def extension_id_from_pub_der(pub_der: bytes) -> str:
+    crx_id = hashlib.sha256(pub_der).digest()[:16]
+    return "".join(chr(ord("a") + int(ch, 16)) for ch in crx_id.hex())
+
+
+def ensure_signing_key(pem_path: Path) -> tuple[rsa.RSAPrivateKey, bytes, str]:
+    if pem_path.is_file():
+        priv = serialization.load_pem_private_key(pem_path.read_bytes(), password=None)
+        if not isinstance(priv, rsa.RSAPrivateKey):
+            raise TypeError(f"Expected RSA private key at {pem_path}")
+    else:
+        pem_path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(pem_path.parent, 0o700)
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem_bytes = priv.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        fd = os.open(pem_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(pem_bytes)
+
+    pub_der = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return priv, pub_der, extension_id_from_pub_der(pub_der)
+
+
+def iter_extension_files(src_dir: Path) -> list[tuple[str, bytes]]:
+    files: list[tuple[str, bytes]] = []
+    for root, dirs, names in os.walk(src_dir):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+        for name in sorted(names):
+            if name.startswith(".") or name.endswith((".crx", ".pem")):
+                continue
+            full = Path(root) / name
+            if full.is_file():
+                rel = full.relative_to(src_dir).as_posix()
+                files.append((rel, full.read_bytes()))
+    files.sort(key=lambda item: item[0])
+    return files
+
+
+def compute_source_digest(files: list[tuple[str, bytes]]) -> str:
+    h = hashlib.sha256()
+    for rel, raw in files:
+        h.update(rel.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(hashlib.sha256(raw).digest())
+    return h.hexdigest()
+
+
+def effective_version(base_version: str, seq: int) -> str:
+    parts = [p for p in str(base_version or "1.0.0").split(".") if p.isdigit()]
+    if not parts:
+        parts = ["1", "0", "0"]
+    nums = [max(0, min(65535, int(p))) for p in parts[:4]]
+    build = ((max(1, seq) - 1) % 65534) + 1
+    if len(nums) < 4:
+        nums.append(build)
+    else:
+        nums[3] = min(65535, nums[3] + max(0, seq - 1))
+    return ".".join(str(n) for n in nums)
+
+
+def next_version_state(state_file: Path, source_digest: str, ext_id: str, base_version: str, force_bump: bool = False) -> str:
+    prev = {}
+    if state_file.is_file():
+        try:
+            prev = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prev = {}
+    seq = int(prev.get("seq") or 0)
+    if seq <= 0 or prev.get("digest") != source_digest or prev.get("extension_id") != ext_id or force_bump:
+        seq += 1
+    version = effective_version(base_version, seq)
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"digest": source_digest, "seq": seq, "version": version, "extension_id": ext_id}, f, indent=2)
+    return version
+
+
+def build_crx3_bytes(src_dir: Path, priv: rsa.RSAPrivateKey, pub_der: bytes, version: str) -> bytes:
+    files = iter_extension_files(src_dir)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for rel, raw in files:
+            payload = raw
+            if rel == "manifest.json":
+                manifest = json.loads(raw.decode("utf-8"))
+                manifest["key"] = base64.b64encode(pub_der).decode("ascii")
+                manifest["version"] = version
+                payload = json.dumps(manifest, indent=2).encode("utf-8") + b"\n"
+            info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))
+            info.external_attr = (0o644 & 0xFFFF) << 16
+            zf.writestr(info, payload)
+
+    zip_bytes = buf.getvalue()
+    crx_id = hashlib.sha256(pub_der).digest()[:16]
+    signed_header = _pb_bytes(1, crx_id)
+    sign_input = b"CRX3 SignedData\x00" + struct.pack("<I", len(signed_header)) + signed_header + zip_bytes
+    sig = priv.sign(sign_input, padding.PKCS1v15(), hashes.SHA256())
+    proof = _pb_bytes(1, pub_der) + _pb_bytes(2, sig)
+    header = _pb_bytes(2, proof) + _pb_bytes(10000, signed_header)
+    return b"Cr24" + struct.pack("<II", 3, len(header)) + header + zip_bytes
+
+
+def render_updates_xml(ext_id: str, version: str, codebase_uri: str) -> str:
+    return (
+        "<?xml version='1.0' encoding='UTF-8'?>\n"
+        "<gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>\n"
+        f"  <app appid={xml_escape.quoteattr(ext_id)}>\n"
+        f"    <updatecheck codebase={xml_escape.quoteattr(codebase_uri)} version={xml_escape.quoteattr(version)} />\n"
+        "  </app>\n"
+        "</gupdate>\n"
+    )
+
+
+def render_policy_json(ext_id: str, updates_uri: str) -> str:
+    return json.dumps({"ExtensionInstallForcelist": [f"{ext_id};{updates_uri}"]}, indent=2) + "\n"
+
+
+def write_native_messaging_host(host_file: Path, host_bin: Path, extension_ids: list[str]) -> None:
+    host_file.parent.mkdir(parents=True, exist_ok=True)
+    origins = []
+    for eid in extension_ids:
+        origin = f"chrome-extension://{eid}/"
+        if origin not in origins:
+            origins.append(origin)
+    payload = {
+        "name": HOST_NAME,
+        "description": "Han Spotify Web Player Native Messaging Bridge",
+        "path": str(host_bin),
+        "type": "stdio",
+        "allowed_origins": origins,
+    }
+    host_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def files_match(src: Path, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    try:
+        return src.read_bytes() == dst.read_bytes()
+    except OSError:
+        return False
+
+
+def legacy_unpacked_active(chrome_dir: Path) -> bool:
+    for prof in ("Default", "Profile 1", "Profile 2"):
+        for fname in ("Preferences", "Secure Preferences"):
+            fp = chrome_dir / prof / fname
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            entry = ((data.get("extensions") or {}).get("settings") or {}).get(LEGACY_UNPACKED_ID)
+            if isinstance(entry, dict) and entry.get("state") in (None, 1) and not entry.get("disable_reasons"):
+                return True
+    return False
+
+
+def refresh_running_chrome_policy() -> None:
+    chrome_bin = shutil.which("google-chrome-stable") or shutil.which("google-chrome")
+    if not chrome_bin:
+        return
+    if subprocess.run(["pgrep", "-x", "chrome"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        return
+    try:
+        subprocess.run(
+            [chrome_bin, "--refresh-platform-policy", "--no-startup-window"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+
+def install_system_files(crx_tmp: Path, updates_tmp: Path, policy_tmp: Path) -> bool:
+    script = " && ".join([
+        f"install -d -m 0755 -o root -g root {shlex.quote(str(SYSTEM_CRX_DIR))}",
+        f"install -d -m 0755 -o root -g root {shlex.quote(str(CHROME_POLICY_DIR.parent.parent))}",
+        f"install -d -m 0755 -o root -g root {shlex.quote(str(CHROME_POLICY_DIR.parent))}",
+        f"install -d -m 0755 -o root -g root {shlex.quote(str(CHROME_POLICY_DIR))}",
+        f"install -m 0644 -o root -g root -T {shlex.quote(str(crx_tmp))} {shlex.quote(str(SYSTEM_CRX_PATH))}",
+        f"install -m 0644 -o root -g root -T {shlex.quote(str(updates_tmp))} {shlex.quote(str(SYSTEM_UPDATES_PATH))}",
+        f"install -m 0644 -o root -g root -T {shlex.quote(str(policy_tmp))} {shlex.quote(str(CHROME_POLICY_PATH))}",
+    ])
+    cmd = ["sh", "-c", script] if os.geteuid() == 0 else ["sudo", "sh", "-c", script]
+    return subprocess.run(cmd).returncode == 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Package and install Han Spotify Bridge for Chrome clean install.")
+    p.add_argument("--src", type=Path, help="Extension source directory")
+    p.add_argument("--data-dir", type=Path, help="Local key/state directory")
+    p.add_argument("--target-home", type=Path, help="Target user home directory")
+    p.add_argument("--pack-only", type=Path, help="Write packed .crx, updates.xml, and policy JSON into dir without system install")
+    p.add_argument("--no-sudo", action="store_true", help="Skip sudo system policy install (configure user-space only)")
+    p.add_argument("--bump", action="store_true", help="Force increment extension build sequence")
+    p.add_argument("--check", action="store_true", help="Exit 0 if system CRX & policy are installed and current")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    home = args.target_home.expanduser() if args.target_home else Path.home()
+    src_dir = (args.src or (home / ".config" / "han-spotify-bridge")).expanduser().resolve()
+    manifest_file = src_dir / "manifest.json"
+    if not manifest_file.is_file():
+        print(f"Error: extension manifest not found at {manifest_file}", file=sys.stderr)
+        return 1
+
+    data_dir = (args.data_dir or (Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")) / "han-spotify-bridge")).expanduser()
+    pem_path = data_dir / "signing.pem"
+    state_file = data_dir / "state.json"
+    ext_id_file = data_dir / "extension-id"
+
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    base_version = str(manifest.get("version") or "1.0.0")
+    files = iter_extension_files(src_dir)
+    source_digest = compute_source_digest(files)
+
+    if args.check:
+        if not (pem_path.is_file() and state_file.is_file() and CHROME_POLICY_PATH.is_file() and SYSTEM_CRX_PATH.is_file() and SYSTEM_UPDATES_PATH.is_file()):
+            return 1
+        try:
+            priv, pub_der, ext_id = ensure_signing_key(pem_path)
+            st = json.loads(state_file.read_text(encoding="utf-8"))
+            if st.get("digest") != source_digest or st.get("extension_id") != ext_id:
+                return 1
+            expected_ver = str(st.get("version") or "")
+            crx_bytes = build_crx3_bytes(src_dir, priv, pub_der, expected_ver)
+            updates_xml = render_updates_xml(ext_id, expected_ver, f"file://{SYSTEM_CRX_PATH}")
+            policy_json = render_policy_json(ext_id, f"file://{SYSTEM_UPDATES_PATH}")
+            if (
+                crx_bytes != SYSTEM_CRX_PATH.read_bytes()
+                or updates_xml != SYSTEM_UPDATES_PATH.read_text(encoding="utf-8")
+                or policy_json != CHROME_POLICY_PATH.read_text(encoding="utf-8")
+            ):
+                return 1
+            return 0
+        except Exception:
+            return 1
+
+    priv, pub_der, ext_id = ensure_signing_key(pem_path)
+    ext_id_file.write_text(ext_id + "\n", encoding="utf-8")
+    os.chmod(ext_id_file, 0o644)
+
+    eff_version = next_version_state(state_file, source_digest, ext_id, base_version, force_bump=args.bump)
+    crx_bytes = build_crx3_bytes(src_dir, priv, pub_der, eff_version)
+    updates_xml = render_updates_xml(ext_id, eff_version, f"file://{SYSTEM_CRX_PATH}")
+    policy_json = render_policy_json(ext_id, f"file://{SYSTEM_UPDATES_PATH}")
+
+    if args.pack_only:
+        out_dir = args.pack_only.expanduser()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "han-spotify-bridge.crx").write_bytes(crx_bytes)
+        (out_dir / "updates.xml").write_text(updates_xml, encoding="utf-8")
+        (out_dir / "han-spotify.json").write_text(policy_json, encoding="utf-8")
+        print(json.dumps({"extension_id": ext_id, "version": eff_version, "crx_bytes": len(crx_bytes)}))
+        return 0
+
+    with tempfile.TemporaryDirectory(prefix="han-spotify-crx-") as tmp:
+        tmp_dir = Path(tmp)
+        crx_tmp = tmp_dir / "han-spotify-bridge.crx"
+        updates_tmp = tmp_dir / "updates.xml"
+        policy_tmp = tmp_dir / "han-spotify.json"
+        crx_tmp.write_bytes(crx_bytes)
+        updates_tmp.write_text(updates_xml, encoding="utf-8")
+        policy_tmp.write_text(policy_json, encoding="utf-8")
+
+        in_sync = (
+            files_match(crx_tmp, SYSTEM_CRX_PATH)
+            and files_match(updates_tmp, SYSTEM_UPDATES_PATH)
+            and files_match(policy_tmp, CHROME_POLICY_PATH)
+        )
+
+        policy_active = in_sync
+        if not in_sync and not args.no_sudo:
+            print(f"Installing Chrome managed policy + CRX ({ext_id} v{eff_version})...")
+            if install_system_files(crx_tmp, updates_tmp, policy_tmp):
+                policy_active = True
+                refresh_running_chrome_policy()
+            else:
+                print("Warning: skipped system Chrome policy install; keeping unpacked NativeMessaging origin.", file=sys.stderr)
+
+    host_bin = home / ".local" / "bin" / "han-spotify-bridge-host"
+    chrome_dir = home / ".config" / "google-chrome"
+    chrome_nm_file = chrome_dir / "NativeMessagingHosts" / f"{HOST_NAME}.json"
+    chromium_dir = home / ".config" / "chromium"
+    chromium_nm_file = chromium_dir / "NativeMessagingHosts" / f"{HOST_NAME}.json"
+
+    if policy_active or CHROME_POLICY_PATH.is_file():
+        write_native_messaging_host(chrome_nm_file, host_bin, [ext_id])
+        print(f"Chrome policy active: {ext_id} (v{eff_version})")
+        if legacy_unpacked_active(chrome_dir):
+            print("Tip: you can remove the old unpacked 'Han Spotify Bridge' entry in chrome://extensions once Chrome picks up the policy extension.")
+    else:
+        write_native_messaging_host(chrome_nm_file, host_bin, [LEGACY_UNPACKED_ID, ext_id])
+
+    if chromium_dir.is_dir():
+        write_native_messaging_host(chromium_nm_file, host_bin, [LEGACY_UNPACKED_ID])
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

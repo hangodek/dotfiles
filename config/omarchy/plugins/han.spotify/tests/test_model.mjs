@@ -92,6 +92,9 @@ assert.match(qml, /component PlainText:\s*Text\s*\{[\s\S]*textFormat:\s*Text\.Pl
 assert.equal(/\bText\s*\{/.test(qml.replace(/component PlainText:\s*Text\s*\{/, "")), false);
 assert.match(qml, /Model\.neutralizeMarkup\(/);
 assert.equal(/\bproperty\s+\w+\s+(state|muted|enabled|visible|width|opacity)\s*:/.test(qml), false);
+assert.match(qml, /readonly property bool bridgeConnected:\s*!isPreviewMode && statusInitialized && bridgeSocketPresent/);
+assert.match(qml, /function resetOfflineBridgeData\(/);
+assert.match(qml, /return root\.bridgeConnected \? \(bridgeState\.trackTitle \|\| ""\) : ""/);
 
 const enJson = JSON.parse(fs.readFileSync(path.join(pluginDir, "i18n/en.json"), "utf8"));
 const idJson = JSON.parse(fs.readFileSync(path.join(pluginDir, "i18n/id.json"), "utf8"));
