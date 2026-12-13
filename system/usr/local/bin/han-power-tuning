@@ -57,7 +57,7 @@ gov="powersave"
 no_turbo="0"
 hwp_dyn_boost="1"
 xe_pp="base"
-xe_min_src="rpn_freq"
+xe_min_src="rpe_freq"
 nvme_sched="kyber"
 nvme_iostats="1"
 nvme_pm_qos="15000"
@@ -69,24 +69,20 @@ if [[ "$profile" == "power-saver" ]]; then
   no_turbo="1"
   hwp_dyn_boost="0"
   xe_pp="power_saving"
+  xe_min_src="rpn_freq"
   nvme_pm_qos="100000"
   aspm_policy="powersupersave"
   wifi_ps="on"
   audio_ps="1"
-else
+elif (( ac_online == 1 )); then
+  nvme_sched="none"
+  nvme_iostats="0"
   if [[ "$profile" == "performance" ]]; then
-    xe_min_src="rpe_freq"
-  fi
-  if (( ac_online == 1 )); then
-    nvme_sched="none"
-    nvme_iostats="0"
-    if [[ "$profile" == "performance" ]]; then
-      if [[ "$pstate_status" != "active" ]]; then
-        gov="performance"
-      fi
-      nvme_pm_qos="0"
-      aspm_policy="performance"
+    if [[ "$pstate_status" != "active" ]]; then
+      gov="performance"
     fi
+    nvme_pm_qos="0"
+    aspm_policy="performance"
   fi
 fi
 
