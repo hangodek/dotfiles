@@ -31,3 +31,13 @@ hl.device({
   name = "yjx-chip-usb-receiver-mouse",
   accel_profile = "flat",
 })
+
+-- Ignore the Gojodq wireless mouse's phantom HID keyboard interfaces so they
+-- cannot trigger Shift+Brightness or desync laptop keyboard modifiers.
+for _, name in ipairs({
+  "yjx-chip-usb-receiver",
+  "yjx-chip-usb-receiver-keyboard",
+  "yjx-chip-usb-receiver-1",
+}) do
+  hl.device({ name = name, enabled = false })
+end
