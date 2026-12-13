@@ -52,7 +52,7 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 | **`performance`** | `powersave` (HWP active), Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `none` + `pm_qos=0` + `performance` (AC) | `power_save off`, `power_save=10` |
 
 - **Panasonic CF-FV1 Fan & Thermals**: Installs `acpi_call-dkms` + `panafanpwr` (AUR) with `platform_id_override = CFSV1-2`, drops `--adaptive` on `thermald` (`20-panasonic-no-adaptive.conf`), moves `panafanpwrd-ppd.service` to `graphical.target`, and restarts `panafanpwrd.socket` cleanly.
-- **Lid Suspend & Prioritization**: Enables `ananicy-cpp` and overrides `HandleLidSwitchExternalPower=suspend` when undocked (`99-lid-suspend-override.conf`).
+- **Lid Suspend & Scheduler Hygiene**: Disables `ananicy-cpp` (avoids priority conflicts and `SCHED_IDLE` daemon throttling under `BORE`) and overrides `HandleLidSwitchExternalPower=suspend` when undocked (`99-lid-suspend-override.conf`).
 
 ---
 

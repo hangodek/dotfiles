@@ -111,8 +111,9 @@ systemctl enable han-power-profile-watcher.service
 systemctl restart han-power-profile-watcher.service
 /usr/local/bin/han-power-tuning || true
 
-if systemctl list-unit-files ananicy-cpp.service &>/dev/null; then
-  systemctl enable --now ananicy-cpp.service
+# BORE handles burst responsiveness in-kernel; ananicy-cpp adds spawn overhead and throttles daemons to SCHED_IDLE.
+if systemctl is-enabled --quiet ananicy-cpp.service 2>/dev/null || systemctl is-active --quiet ananicy-cpp.service 2>/dev/null; then
+  systemctl disable --now ananicy-cpp.service
 fi
 
 sys_vendor=""
