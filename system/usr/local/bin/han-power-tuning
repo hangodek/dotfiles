@@ -69,14 +69,12 @@ wifi_ps="off"
 audio_ps="10"
 
 if [[ "$profile" == "power-saver" ]]; then
-  # Override PPD's EPP=power/EPB=15 with balance_power + capped 3.0 GHz Turbo and 600 MHz GPU floor
-  # so 60Hz scrolling and wakeups stay smooth while preserving deep idle hardware savings.
-  epp_override="balance_power"
-  epb_override="10"
-  hwp_dyn_boost="0"
+  # Override PPD's power/15 with balance_performance + 3.0 GHz cap so short 60Hz scroll flicks
+  # snap up cleanly without hitting 3.1-4.4 GHz voltage spikes, and keep waitboost (xe base)
+  # plus PS3 NVMe ceiling (15ms) while preserving ASPM/Wi-Fi/audio/PCI idle savings.
+  epp_override="balance_performance"
+  epb_override="6"
   max_freq_cap="3000000"
-  xe_pp="power_saving"
-  nvme_pm_qos="100000"
   aspm_policy="powersupersave"
   wifi_ps="on"
   audio_ps="1"
