@@ -52,49 +52,42 @@ esac
 pstate_status=""
 [[ -r /sys/devices/system/cpu/intel_pstate/status ]] && pstate_status=$(</sys/devices/system/cpu/intel_pstate/status)
 
+# Common defaults for balanced and performance; overridden per profile/power source below.
+gov="powersave"
+no_turbo="0"
+hwp_dyn_boost="1"
+xe_pp="base"
+xe_min_src="rpn_freq"
+nvme_sched="kyber"
+nvme_iostats="1"
+nvme_pm_qos="15000"
+aspm_policy="default"
+wifi_ps="off"
+audio_ps="10"
+
 if [[ "$profile" == "power-saver" ]]; then
-  gov="powersave"
   no_turbo="1"
   hwp_dyn_boost="0"
   xe_pp="power_saving"
-  xe_min_src="rpn_freq"
-  nvme_sched="kyber"
-  nvme_iostats="1"
   nvme_pm_qos="100000"
   aspm_policy="powersupersave"
-  pci_pm="auto"
   wifi_ps="on"
   audio_ps="1"
-elif (( ac_online == 1 )); then
-  if [[ "$pstate_status" == "active" || "$profile" != "performance" ]]; then
-    gov="powersave"
-  else
-    gov="performance"
-  fi
-  no_turbo="0"
-  hwp_dyn_boost="1"
-  xe_pp="base"
-  xe_min_src="rpe_freq"
-  nvme_sched="none"
-  nvme_iostats="0"
-  nvme_pm_qos="0"
-  aspm_policy="performance"
-  pci_pm="on"
-  wifi_ps="off"
-  audio_ps="10"
 else
-  gov="powersave"
-  no_turbo="0"
-  hwp_dyn_boost="1"
-  xe_pp="base"
-  xe_min_src="rpe_freq"
-  nvme_sched="kyber"
-  nvme_iostats="1"
-  nvme_pm_qos="15000"
-  aspm_policy="default"
-  pci_pm="on"
-  wifi_ps="off"
-  audio_ps="10"
+  if [[ "$profile" == "performance" ]]; then
+    xe_min_src="rpe_freq"
+  fi
+  if (( ac_online == 1 )); then
+    nvme_sched="none"
+    nvme_iostats="0"
+    if [[ "$profile" == "performance" ]]; then
+      if [[ "$pstate_status" != "active" ]]; then
+        gov="performance"
+      fi
+      nvme_pm_qos="0"
+      aspm_policy="performance"
+    fi
+  fi
 fi
 
 for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
@@ -124,11 +117,11 @@ write_sysfs /sys/module/pcie_aspm/parameters/policy "$aspm_policy"
 
 # Safe idle PCI endpoints (thermal, GNA, telemetry, ISH, CSME KT, SD reader, unplugged Ethernet).
 for slot in 0000:00:04.0 0000:00:08.0 0000:00:0a.0 0000:00:12.0 0000:00:16.3 0000:58:00.0; do
-  write_sysfs "/sys/bus/pci/devices/$slot/power/control" "$pci_pm"
+  write_sysfs "/sys/bus/pci/devices/$slot/power/control" "auto"
 done
 
 if [[ -d /sys/bus/pci/devices/0000:00:1f.6 ]]; then
-  eth_pm="$pci_pm"
+  eth_pm="auto"
   for net_dir in /sys/bus/pci/devices/0000:00:1f.6/net/*; do
     if [[ -r "$net_dir/carrier" && $(<"$net_dir/carrier") == "1" ]]; then
       eth_pm="on"
