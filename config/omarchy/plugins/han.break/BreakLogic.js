@@ -67,8 +67,8 @@ function normalizeConfig(opts) {
   var microDurSec = Math.max(10, Math.min(180, Number(o.microDurationSeconds !== undefined ? o.microDurationSeconds : 25) || 25));
   var longIntMin = Math.max(microIntMin, Math.min(180, Number(o.longIntervalMinutes !== undefined ? o.longIntervalMinutes : 50) || 50));
   var longDurSec = Math.max(60, Math.min(1800, Number(o.longDurationSeconds !== undefined ? o.longDurationSeconds : 600) || 600));
-  var rawIdle = o.idleResetMinutes !== undefined ? Number(o.idleResetMinutes) : 5;
-  var idleMin = Math.max(0, Math.min(30, isFinite(rawIdle) ? rawIdle : 5));
+  var rawIdle = o.idleResetMinutes !== undefined ? Number(o.idleResetMinutes) : 2;
+  var idleMin = Math.max(0, Math.min(30, isFinite(rawIdle) ? rawIdle : 2));
   var idleResetSec = idleMin * 60;
   var longResetSec = idleMin > 0 ? Math.max(idleResetSec, longDurSec) : 0;
   return {
@@ -260,6 +260,15 @@ function stepState(prevState, nowMs, deltaSec, context, opts) {
       st.longElapsedSec = 0;
     }
     st.awaySinceMs = 0;
+    return {
+      state: st,
+      idleReset: idleReset,
+      triggeredBreak: null,
+      finishedBreak: finishedBreak,
+      breakRemainingSec: 0,
+      deferredByPrayer: false,
+      next: computeNextInfo(st, cfg)
+    };
   }
 
   var isManuallyPaused = st.pausedUntilMs > nowMs;

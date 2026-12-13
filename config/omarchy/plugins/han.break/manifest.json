@@ -22,7 +22,8 @@
       "microDurationSeconds": 25,
       "longIntervalMinutes": 50,
       "longDurationSeconds": 600,
-      "idleResetMinutes": 5,
+      "idlePauseSeconds": 30,
+      "idleResetMinutes": 2,
       "respectInhibitors": true,
       "pauseMediaOnBreak": true,
       "deferNearPrayer": true
@@ -65,10 +66,16 @@
         "defaultValue": 600
       },
       {
+        "key": "idlePauseSeconds",
+        "type": "number",
+        "label": "Pause break countdown after idle seconds (0, 15, 30, 60)",
+        "defaultValue": 30
+      },
+      {
         "key": "idleResetMinutes",
         "type": "number",
-        "label": "Idle duration in minutes that resets eye break (0, 3, 5, 10)",
-        "defaultValue": 5
+        "label": "Idle duration in minutes that resets eye break (0, 2, 3, 5, 10)",
+        "defaultValue": 2
       },
       {
         "key": "respectInhibitors",

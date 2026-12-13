@@ -10,13 +10,13 @@ const ctx = { Math, Number, String, Array, Date, isFinite };
 vm.createContext(ctx);
 vm.runInContext(rawJs, ctx);
 
-// 1. Verify Opsi A research-optimal defaults (20m/25s micro + 50m/10m long + 5m/10m tiered smart idle reset)
+// 1. Verify defaults (20m/25s micro + 50m/10m long + 2m/10m tiered smart idle reset)
 const cfg = ctx.normalizeConfig({});
 assert.equal(cfg.microIntervalSec, 20 * 60);
 assert.equal(cfg.microDurationSec, 25);
 assert.equal(cfg.longIntervalSec, 50 * 60);
 assert.equal(cfg.longDurationSec, 600);
-assert.equal(cfg.idleResetSec, 300);
+assert.equal(cfg.idleResetSec, 120);
 assert.equal(cfg.longResetSec, 600);
 
 // 2. Micro-break triggers cleanly at 20m and resets microElapsedSec without zeroing longElapsedSec
@@ -50,14 +50,52 @@ assert.equal(afterLong.finishedBreak, "long");
 assert.equal(afterLong.state.microElapsedSec, 0);
 assert.equal(afterLong.state.longElapsedSec, 0);
 
-// 4. Smart tiered idle/sleep/lid resets + pause on brief lid closure
-// Brief lid close / suspend (45s < 5m) pauses work counters without advancing or wiping them
-const briefGap = ctx.stepState({ microElapsedSec: 900, longElapsedSec: 2400 }, t0 + 45000, 45, {}, {});
+// 4. Smart tiered idle/sleep/lid resets + pause on brief away/lid closure
+// Brief away/idle (90s < 2m) pauses work counters without advancing or wiping them
+const briefGap = ctx.stepState({ microElapsedSec: 900, longElapsedSec: 2400 }, t0 + 90000, 90, {}, {});
 assert.equal(briefGap.idleReset, false);
 assert.equal(briefGap.state.microElapsedSec, 900);
 assert.equal(briefGap.state.longElapsedSec, 2400);
 
-// Medium sleep/away (6m >= 5m, < 10m) resets eye break (micro) while keeping long progress
+// Two-stage shop scenario: paused at 30s (awaySinceMs = t0), returning at 90s adds zero phantom work step
+const whileIdle = ctx.stepState(
+  { microElapsedSec: 900, longElapsedSec: 2400 },
+  t0 + 30000,
+  5,
+  { userIdle: true, awaySinceMs: t0, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(whileIdle.idleReset, false);
+assert.equal(whileIdle.state.microElapsedSec, 900);
+assert.equal(whileIdle.state.longElapsedSec, 2400);
+assert.equal(whileIdle.state.awaySinceMs, t0);
+
+const returnedBeforeReset = ctx.stepState(
+  whileIdle.state,
+  t0 + 90000,
+  10,
+  { userIdle: false, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(returnedBeforeReset.idleReset, false);
+assert.equal(returnedBeforeReset.state.awaySinceMs, 0);
+assert.equal(returnedBeforeReset.state.microElapsedSec, 900);
+assert.equal(returnedBeforeReset.state.longElapsedSec, 2400);
+
+// Returning at >= 2m resets micro eye break while keeping long break progress
+const returnedAfterMicroReset = ctx.stepState(
+  whileIdle.state,
+  t0 + 125000,
+  10,
+  { userIdle: false, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(returnedAfterMicroReset.idleReset, true);
+assert.equal(returnedAfterMicroReset.state.awaySinceMs, 0);
+assert.equal(returnedAfterMicroReset.state.microElapsedSec, 0);
+assert.equal(returnedAfterMicroReset.state.longElapsedSec, 2400);
+
+// Medium sleep/away (6m >= 2m, < 10m) resets eye break (micro) while keeping long progress
 const medGap = ctx.stepState({ microElapsedSec: 900, longElapsedSec: 2400 }, t0 + 360000, 360, {}, {});
 assert.equal(medGap.idleReset, true);
 assert.equal(medGap.state.microElapsedSec, 0);
@@ -110,5 +148,7 @@ assert.ok(overlaySrc.includes("forceActiveFocus"));
 const barSrc = fs.readFileSync(path.join(pluginDir, "BarWidget.qml"), "utf8");
 assert.ok(barSrc.includes("PrepareForSleep"));
 assert.ok(barSrc.includes("LidClosed"));
+assert.ok(barSrc.includes("idlePauseSeconds"));
+assert.ok(barSrc.includes("idleMonitorRearmTimer"));
 
 console.log("ALL BREAK LOGIC TESTS PASSED");

@@ -29,9 +29,20 @@ BarWidget {
   readonly property int microDurationSeconds: Math.max(10, Math.min(180, Number(setting("microDurationSeconds", 25)) || 25))
   readonly property int longIntervalMinutes: Math.max(microIntervalMinutes, Math.min(180, Number(setting("longIntervalMinutes", 50)) || 50))
   readonly property int longDurationSeconds: Math.max(60, Math.min(1800, Number(setting("longDurationSeconds", 600)) || 600))
+  readonly property int idlePauseSeconds: {
+    var v = Number(setting("idlePauseSeconds", 30))
+    return Math.max(0, Math.min(300, isFinite(v) ? v : 30))
+  }
   readonly property int idleResetMinutes: {
-    var v = Number(setting("idleResetMinutes", 5))
-    return Math.max(0, Math.min(30, isFinite(v) ? v : 5))
+    var v = Number(setting("idleResetMinutes", 2))
+    return Math.max(0, Math.min(30, isFinite(v) ? v : 2))
+  }
+  readonly property int idleMonitorTimeoutSec: {
+    if (root.idlePauseSeconds > 0 && root.idleResetMinutes > 0)
+      return Math.min(root.idlePauseSeconds, root.idleResetMinutes * 60)
+    if (root.idlePauseSeconds > 0) return root.idlePauseSeconds
+    if (root.idleResetMinutes > 0) return root.idleResetMinutes * 60
+    return 0
   }
   readonly property bool respectInhibitors: setting("respectInhibitors", true) !== false
   readonly property bool pauseMediaOnBreak: setting("pauseMediaOnBreak", true) !== false
@@ -347,13 +358,21 @@ BarWidget {
     if (root.userIdle && !root.popupOpen) {
       var cfg = normalizedCfg()
       var awayStart = (root.breakState && root.breakState.awaySinceMs) || root.idleBackdateMs || 0
-      if ((root.breakState.longElapsedSec || 0) > 0 && cfg.longResetSec > 0 && awayStart > 0) {
-        var remLongMs = (awayStart + cfg.longResetSec * 1000) - nowMs
-        if (remLongMs > 0) {
-          tickTimer.interval = Math.max(1000, Math.min(600000, remLongMs + 150))
-          tickTimer.restart()
-          return
+      var wakeMs = 0
+      if (awayStart > 0) {
+        if ((root.breakState.microElapsedSec || 0) > 0 && cfg.idleResetSec > 0) {
+          var remMicroMs = (awayStart + cfg.idleResetSec * 1000) - nowMs
+          if (remMicroMs > 0) wakeMs = remMicroMs
         }
+        if ((root.breakState.longElapsedSec || 0) > 0 && cfg.longResetSec > 0) {
+          var remLongMs = (awayStart + cfg.longResetSec * 1000) - nowMs
+          if (remLongMs > 0 && (wakeMs <= 0 || remLongMs < wakeMs)) wakeMs = remLongMs
+        }
+      }
+      if (wakeMs > 0) {
+        tickTimer.interval = Math.max(1000, Math.min(600000, wakeMs + 150))
+        tickTimer.restart()
+        return
       }
       tickTimer.stop()
       return
@@ -454,7 +473,13 @@ BarWidget {
     lines.push(strings.t("widget.tooltipMicro").arg(Commons.I18n.formatNumber(root.microIntervalMinutes)).arg(Logic.formatBarCountdown(root.nextInfo.microLeftSec)))
     lines.push(strings.t("widget.tooltipLong").arg(Commons.I18n.formatNumber(root.longIntervalMinutes)).arg(Logic.formatBarCountdown(root.nextInfo.longLeftSec)))
     if (root.deferredByPrayer) lines.push(strings.t("widget.tooltipDeferred"))
-    if (root.idleResetMinutes > 0) lines.push(strings.t("widget.tooltipIdleActive").arg(Commons.I18n.formatNumber(root.idleResetMinutes)))
+    if (root.idlePauseSeconds > 0 && root.idleResetMinutes > 0) {
+      lines.push(strings.t("widget.tooltipIdlePauseReset").arg(Commons.I18n.formatNumber(root.idlePauseSeconds)).arg(Commons.I18n.formatNumber(root.idleResetMinutes)))
+    } else if (root.idlePauseSeconds > 0) {
+      lines.push(strings.t("widget.tooltipIdlePauseOnly").arg(Commons.I18n.formatNumber(root.idlePauseSeconds)))
+    } else if (root.idleResetMinutes > 0) {
+      lines.push(strings.t("widget.tooltipIdleActive").arg(Commons.I18n.formatNumber(root.idleResetMinutes)))
+    }
     lines.push(strings.t("widget.tooltipHint"))
     return lines.join("\n")
   }
@@ -503,22 +528,28 @@ BarWidget {
   Component.onCompleted: root.initStartup()
   Component.onDestruction: sleepMonitorProc.running = false
 
+  onIdleMonitorTimeoutSecChanged: if (!isPreviewMode && !idleMonitor.isIdle) idleMonitorRearmTimer.restart()
+
+  Timer {
+    id: idleMonitorRearmTimer
+    interval: 10
+    repeat: false
+  }
+
   IdleMonitor {
     id: idleMonitor
-    enabled: !root.isPreviewMode && root.enabled && root.idleResetMinutes > 0
-    timeout: Math.max(60, root.idleResetMinutes * 60)
+    enabled: !root.isPreviewMode && root.enabled && root.idleMonitorTimeoutSec > 0 && !idleMonitorRearmTimer.running
+    timeout: Math.max(10, root.idleMonitorTimeoutSec)
     respectInhibitors: root.respectInhibitors
     onIsIdleChanged: {
       if (isIdle) {
         root.userIdle = true
-        root.idleBackdateMs = Date.now() - Math.max(60, root.idleResetMinutes * 60) * 1000
+        root.idleBackdateMs = Date.now() - Math.max(10, root.idleMonitorTimeoutSec) * 1000
         root.stepTimersNow()
-        root.persistStateNow()
       } else {
         root.userIdle = false
         root.idleBackdateMs = 0
         root.stepTimersNow()
-        root.persistStateNow()
       }
     }
   }
@@ -772,7 +803,12 @@ BarWidget {
               text: {
                 if (!root.enabled) return strings.t("panel.offState")
                 if (root.isManuallyPaused) return strings.t("panel.pausedState").arg(Logic.formatPanelCountdown(root.pauseRemainingSec))
-                if (root.userIdle || root.sleeping || root.darkLidClosed) return strings.t("panel.idleState")
+                if (root.sleeping || root.darkLidClosed) return strings.t("panel.idleState")
+                if (root.userIdle) {
+                  return (root.breakState && (root.breakState.microElapsedSec || 0) > 0)
+                    ? strings.t("panel.idlePausedState")
+                    : strings.t("panel.idleState")
+                }
                 return root.nextInfo.nextType === "long"
                   ? strings.t("panel.nextLongIn").arg(Logic.formatPanelCountdown(root.effectiveNextSec))
                   : strings.t("panel.nextMicroIn").arg(Logic.formatPanelCountdown(root.effectiveNextSec))
@@ -965,15 +1001,23 @@ BarWidget {
           }
 
           PrefValueRow {
+            labelText: strings.t("panel.prefIdlePause")
+            valueText: root.idlePauseSeconds > 0
+              ? strings.t("panel.valSec").arg(Commons.I18n.formatNumber(root.idlePauseSeconds))
+              : strings.t("panel.valOff")
+            onActivated: root.cycleSetting("idlePauseSeconds", [0, 15, 30, 60], root.idlePauseSeconds)
+          }
+
+          PrefValueRow {
             labelText: strings.t("panel.prefIdleReset")
             valueText: root.idleResetMinutes > 0
               ? strings.t("panel.valMin").arg(Commons.I18n.formatNumber(root.idleResetMinutes))
               : strings.t("panel.valOff")
-            onActivated: root.cycleSetting("idleResetMinutes", [0, 3, 5, 10], root.idleResetMinutes)
+            onActivated: root.cycleSetting("idleResetMinutes", [0, 2, 3, 5, 10], root.idleResetMinutes)
           }
 
           PrefToggleRow {
-            visible: root.idleResetMinutes > 0
+            visible: root.idleMonitorTimeoutSec > 0
             labelText: strings.t("panel.prefRespectInhibitors")
             checked: root.respectInhibitors
             onToggled: root.updateSettings({ respectInhibitors: !root.respectInhibitors })
