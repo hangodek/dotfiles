@@ -32,6 +32,7 @@ grep -qx '# platform_id_override = CFSV1-2' "$PANAFAN_CONF"
 grep -q 'install_panasonic_fan_control' "$APPLY_SCRIPT"
 grep -q 'multi-user\.target\.wants/han-power-profile-watcher\.service' "$APPLY_SCRIPT"
 grep -q 'graphical\.target\.wants/panafanpwrd-ppd\.service' "$APPLY_SCRIPT"
+grep -q 'systemctl restart panafanpwrd\.socket' "$APPLY_SCRIPT"
 
 # 3. Verify han-power-tuning against mock sysfs fixtures without host D-Bus.
 TMP_ROOT="$(mktemp -d)"

@@ -67,6 +67,7 @@
 │   │       ├── han.agy-accounts/ # Antigravity (agy) account switcher & auto-resume plugin
 │   │       ├── han.break/       # Two-tier eye/long break overlay with Wayland IdleMonitor reset
 │   │       ├── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
+│   │       ├── han.idle-suspend/ # Battery idle auto-suspend service respecting stay-awake & inhibitors
 │   │       ├── han.spotify/     # Seamless Chrome Spotify Web controller with library, search, seek, and queue
 │   │       └── han.system-monitor/ # x86/Intel xe system monitor dashboard & bar widget
 │   ├── chrome/

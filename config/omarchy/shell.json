@@ -1,12 +1,12 @@
 {
   "bar": {
-    "background": "glassy",
+    "background": "opaque",
     "layout": {
       "center": [
         {
-          "id": "omarchy.clock",
           "format": "dddd HH:mm:ss",
           "formatAlt": "d MMMM 'W'ww yyyy",
+          "id": "omarchy.clock",
           "verticalFormat": "HH\n—\nmm"
         }
       ],
@@ -54,13 +54,13 @@
           "id": "omarchy.weather"
         },
         {
-          "id": "han.adzan",
+          "audioStyle": "full",
           "autoDetectCity": false,
           "customCity": "Medan",
           "customCountry": "ID",
           "customLatitude": 3.58333,
           "customLongitude": 98.66667,
-          "audioStyle": "full"
+          "id": "han.adzan"
         },
         {
           "id": "omarchy.system-update"
@@ -140,6 +140,13 @@
     "lock": 300,
     "screensaver": 150
   },
-  "plugins": [],
+  "plugins": [
+    {
+      "acTimeoutSeconds": 0,
+      "batteryTimeoutSeconds": 1200,
+      "enabled": true,
+      "id": "han.idle-suspend"
+    }
+  ],
   "version": 1
 }

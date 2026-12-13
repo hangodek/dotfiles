@@ -56,7 +56,7 @@ def main():
         print(f"{FAIL} hyprctl configerrors:\n{res.stdout}{res.stderr}")
         failures += 1
 
-    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify"):
+    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify", "han.idle-suspend"):
         plugin_dir = os.path.join(HOME, ".config/omarchy/plugins", plugin_name)
         p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
         if p_res.returncode == 0:
@@ -132,6 +132,14 @@ def main():
         print(f"{PASS} han.spotify bridge & controller python tests")
     else:
         print(f"{FAIL} han.spotify python tests:\n{sp_py.stdout}{sp_py.stderr}")
+        failures += 1
+
+    idle_suspend_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.idle-suspend/tests")
+    is_js = subprocess.run(["node", os.path.join(idle_suspend_tests, "test_logic.mjs")], capture_output=True, text=True)
+    if is_js.returncode == 0:
+        print(f"{PASS} han.idle-suspend Logic tests")
+    else:
+        print(f"{FAIL} han.idle-suspend Logic tests:\n{is_js.stdout}{is_js.stderr}")
         failures += 1
 
     sys.exit(1 if failures else 0)

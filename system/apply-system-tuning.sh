@@ -13,7 +13,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 needs_limine_update=0
 _aur_tmpdir=""
 cleanup() {
-  [[ -n "$_aur_tmpdir" ]] && rm -rf -- "$_aur_tmpdir"
+  if [[ -n "$_aur_tmpdir" ]]; then
+    rm -rf -- "$_aur_tmpdir"
+  fi
 }
 trap cleanup EXIT
 
@@ -77,8 +79,11 @@ install_panasonic_fan_control() {
   if systemctl is-enabled --quiet thermald.service 2>/dev/null || systemctl is-active --quiet thermald.service 2>/dev/null; then
     systemctl restart thermald.service
   fi
-  systemctl start panafanpwrd.socket
-  systemctl restart panafanpwrd-ppd.service
+  # Stop daemon before restarting the socket so Python's asyncio server unlinking
+  # /run/panafanpwr.sock on exit is immediately followed by a fresh socket bind.
+  systemctl stop panafanpwrd-ppd.service || true
+  systemctl restart panafanpwrd.socket
+  systemctl start panafanpwrd-ppd.service
 }
 
 install_boot_file 644 "$SCRIPT_DIR/etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf" /etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf

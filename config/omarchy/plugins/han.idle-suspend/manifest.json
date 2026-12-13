@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "han.idle-suspend",
+  "name": "Idle Suspend",
+  "version": "1.0.0",
+  "author": "han",
+  "description": "Auto-suspend after extended Wayland idle while respecting stay-awake and inhibitors",
+  "kinds": ["service"],
+  "entryPoints": {
+    "service": "Service.qml"
+  }
+}
