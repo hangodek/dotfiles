@@ -54,8 +54,11 @@ pstate_status=""
 
 # Common defaults for balanced and performance; overridden per profile/power source below.
 gov="powersave"
+epp_override=""
+epb_override=""
 no_turbo="0"
 hwp_dyn_boost="1"
+max_freq_cap=""
 xe_pp="base"
 xe_min_src="rpe_freq"
 nvme_sched="kyber"
@@ -66,10 +69,13 @@ wifi_ps="off"
 audio_ps="10"
 
 if [[ "$profile" == "power-saver" ]]; then
-  no_turbo="1"
+  # Override PPD's EPP=power/EPB=15 with balance_power + capped 3.0 GHz Turbo and 600 MHz GPU floor
+  # so 60Hz scrolling and wakeups stay smooth while preserving deep idle hardware savings.
+  epp_override="balance_power"
+  epb_override="10"
   hwp_dyn_boost="0"
+  max_freq_cap="3000000"
   xe_pp="power_saving"
-  xe_min_src="rpn_freq"
   nvme_pm_qos="100000"
   aspm_policy="powersupersave"
   wifi_ps="on"
@@ -92,6 +98,28 @@ done
 
 write_sysfs /sys/devices/system/cpu/intel_pstate/no_turbo "$no_turbo"
 write_sysfs /sys/devices/system/cpu/intel_pstate/hwp_dynamic_boost "$hwp_dyn_boost"
+
+for policy_dir in /sys/devices/system/cpu/cpufreq/policy*; do
+  [[ -d "$policy_dir" ]] || continue
+  if [[ -r "$policy_dir/cpuinfo_max_freq" ]]; then
+    hw_max=$(<"$policy_dir/cpuinfo_max_freq")
+    target_max="$hw_max"
+    if [[ -n "$max_freq_cap" ]] && (( max_freq_cap < hw_max )); then
+      target_max="$max_freq_cap"
+    fi
+    write_sysfs "$policy_dir/scaling_max_freq" "$target_max"
+  fi
+  if [[ -n "$epp_override" && -r "$policy_dir/energy_performance_available_preferences" ]] && \
+     grep -qw -- "$epp_override" "$policy_dir/energy_performance_available_preferences"; then
+    write_sysfs "$policy_dir/energy_performance_preference" "$epp_override"
+  fi
+done
+
+if [[ -n "$epb_override" ]]; then
+  for f in /sys/devices/system/cpu/cpu*/power/energy_perf_bias; do
+    write_sysfs "$f" "$epb_override"
+  done
+fi
 
 for freq_dir in /sys/class/drm/card*/device/tile*/gt*/freq0; do
   [[ -d "$freq_dir" ]] || continue
