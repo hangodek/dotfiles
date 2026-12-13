@@ -4,8 +4,11 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -381,6 +384,420 @@ class TestAgyAccounts(unittest.TestCase):
             self.assertEqual(store_spy2.call_count, 0)
             self.assertEqual(disc_spy2.call_count, 1)
         self.assertEqual(agy_accounts.state_file().stat().st_mtime_ns, mtime_before)
+
+    def _make_proc_node(
+        self,
+        proc_root: Path,
+        pid: int,
+        comm: str,
+        ppid: int,
+        argv: list[bytes],
+        state: str = "S",
+    ) -> None:
+        pdir = proc_root / str(pid)
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "stat").write_text(f"{pid} ({comm}) {state} {ppid} 1 1 0 -1 0 0 0 0 0\n", encoding="utf-8")
+        (pdir / "cmdline").write_bytes(b"\x00".join(argv) + b"\x00")
+
+    def test_match_session_window_direct_and_shell_and_mux(self) -> None:
+        proc_root = self.root / "proc"
+
+        # 1. Direct TUI: foot(100) -> agy(101)
+        self._make_proc_node(proc_root, 100, "foot", 1, [b"foot"])
+        self._make_proc_node(proc_root, 101, "agy", 100, [b"agy"])
+
+        # 2. Interactive shell without other children: foot(200) -> bash(201) -> agy(202)
+        self._make_proc_node(proc_root, 200, "foot", 1, [b"foot"])
+        self._make_proc_node(proc_root, 201, "bash", 200, [b"/usr/bin/bash"])
+        self._make_proc_node(proc_root, 202, "agy", 201, [b"agy"])
+
+        # 3. Interactive shell WITH background child: foot(300) -> bash(301) -> [agy(302), node(303)]
+        self._make_proc_node(proc_root, 300, "foot", 1, [b"foot"])
+        self._make_proc_node(proc_root, 301, "bash", 300, [b"/usr/bin/bash"])
+        self._make_proc_node(proc_root, 302, "agy", 301, [b"agy"])
+        self._make_proc_node(proc_root, 303, "node", 301, [b"node", b"dev.js"])
+
+        # 4. Multiplexer: foot(400) -> zellij(401) -> bash(402) -> agy(403)
+        self._make_proc_node(proc_root, 400, "foot", 1, [b"foot"])
+        self._make_proc_node(proc_root, 401, "zellij", 400, [b"zellij"])
+        self._make_proc_node(proc_root, 402, "bash", 401, [b"bash"])
+        self._make_proc_node(proc_root, 403, "agy", 402, [b"agy"])
+
+        # 5. Non-interactive sh -c: foot(500) -> sh(501) -> agy(502)
+        self._make_proc_node(proc_root, 500, "foot", 1, [b"foot"])
+        self._make_proc_node(proc_root, 501, "sh", 500, [b"sh", b"-c", b"agy"])
+        self._make_proc_node(proc_root, 502, "agy", 501, [b"agy"])
+
+        clients = [
+            {"address": "0x100", "pid": 100, "title": "Antigravity"},
+            {"address": "0x200", "pid": 200, "title": "foot"},
+            {"address": "0x300", "pid": 300, "title": "foot"},
+            {"address": "0x400", "pid": 400, "title": "zellij"},
+            {"address": "0x500", "pid": 500, "title": "foot"},
+        ]
+
+        c1, shell1 = agy_accounts.match_session_window(101, clients, proc_root=proc_root)
+        self.assertEqual(c1["address"], "0x100")
+        self.assertIsNone(shell1)
+
+        c2, shell2 = agy_accounts.match_session_window(202, clients, proc_root=proc_root)
+        self.assertEqual(c2["address"], "0x200")
+        self.assertEqual(shell2, 201)
+
+        c3, shell3 = agy_accounts.match_session_window(302, clients, proc_root=proc_root)
+        self.assertIsNone(c3)
+        self.assertIsNone(shell3)
+
+        c4, shell4 = agy_accounts.match_session_window(403, clients, proc_root=proc_root)
+        self.assertIsNone(c4)
+        self.assertIsNone(shell4)
+
+        c5, shell5 = agy_accounts.match_session_window(502, clients, proc_root=proc_root)
+        self.assertEqual(c5["address"], "0x500")
+        self.assertIsNone(shell5)
+
+    def test_restart_worker_preserves_tiled_left_slot_and_focus(self) -> None:
+        old_win = {
+            "address": "0xleft",
+            "pid": 100,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "pinned": False,
+            "at": [12, 55],
+            "size": [1061, 1373],
+        }
+        right_win = {
+            "address": "0xright",
+            "pid": 999,
+            "class": "google-chrome",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "pinned": False,
+            "at": [1087, 55],
+            "size": [1061, 1373],
+        }
+        new_win = {
+            "address": "0xnew",
+            "pid": 200,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "mapped": True,
+        }
+
+        events: list[str] = []
+        state = {"new_mapped": False, "old_gone": False}
+
+        def fake_hypr_json(subcmd: str):
+            if subcmd == "clients":
+                res = [right_win]
+                if not state["old_gone"]:
+                    res.append(old_win)
+                if state["new_mapped"]:
+                    res.append(new_win)
+                return res
+            if subcmd == "activewindow":
+                return right_win
+            if subcmd == "monitors":
+                return [{"focused": True, "activeWorkspace": {"id": 2, "name": "2"}}]
+            return None
+
+        def fake_launch(session, gate_file=None, app_id="org.omarchy.agy"):
+            self.assertIsNotNone(gate_file)
+            self.assertEqual(gate_file.read_text(encoding="utf-8"), "wait\n")
+            events.append(f"launch:{app_id}")
+            state["new_mapped"] = True
+            return True
+
+        def fake_swap(addr_a: str, addr_b: str) -> bool:
+            events.append(f"swap:{addr_a}:{addr_b}")
+            return True
+
+        def fake_terminate(pid: int) -> bool:
+            events.append(f"term:{pid}")
+            state["old_gone"] = True
+            return True
+
+        session = {"pid": 101, "cwd": str(self.root), "conversationId": "conv-12345678", "resumeArgv": ["agy", "--conversation", "conv-12345678"]}
+        agy_accounts.atomic_write_private(agy_accounts.pending_restart_file(), json.dumps([session]))
+
+        with mock.patch.object(agy_accounts, "hypr_json", side_effect=fake_hypr_json), \
+             mock.patch.object(agy_accounts, "match_session_window", return_value=(old_win, None)), \
+             mock.patch.object(agy_accounts, "focus_window", side_effect=lambda a: events.append(f"focus:{a}") or True), \
+             mock.patch.object(agy_accounts, "launch_resumed_session", side_effect=fake_launch), \
+             mock.patch.object(agy_accounts, "wait_for_new_window", return_value=new_win), \
+             mock.patch.object(agy_accounts, "swap_windows", side_effect=fake_swap), \
+             mock.patch.object(agy_accounts, "terminate_session_pid", side_effect=fake_terminate), \
+             mock.patch.object(agy_accounts, "wait_for_window_gone", side_effect=lambda a: events.append(f"gone:{a}") or True):
+            rc = agy_accounts.cmd_restart_worker(use_pending_file=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            events,
+            ["focus:0xleft", "launch:org.omarchy.agy", "swap:0xnew:0xleft", "term:101", "gone:0xleft", "focus:0xright"],
+        )
+        gates = list(agy_accounts.state_dir().glob(".restart-gate-*"))
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(gates[0].read_text(encoding="utf-8"), "go\n")
+
+    def test_restart_worker_shell_wrapper_closes_old_window_and_focuses_new_when_active(self) -> None:
+        old_win = {
+            "address": "0xfoot",
+            "pid": 200,
+            "class": "foot",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "pinned": False,
+            "at": [12, 55],
+            "size": [1061, 1373],
+        }
+        new_win = {
+            "address": "0xnew",
+            "pid": 300,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "mapped": True,
+        }
+        events: list[str] = []
+
+        def fake_hypr_json(subcmd: str):
+            if subcmd == "clients":
+                return [new_win]
+            if subcmd == "activewindow":
+                return old_win
+            if subcmd == "monitors":
+                return [{"focused": True, "activeWorkspace": {"id": 2, "name": "2"}}]
+            return None
+
+        session = {"pid": 202, "cwd": str(self.root), "conversationId": "conv-12345678", "resumeArgv": ["agy", "--conversation", "conv-12345678"]}
+        agy_accounts.atomic_write_private(agy_accounts.pending_restart_file(), json.dumps([session]))
+
+        with mock.patch.object(agy_accounts, "hypr_json", side_effect=fake_hypr_json), \
+             mock.patch.object(agy_accounts, "match_session_window", return_value=(old_win, 201)), \
+             mock.patch.object(agy_accounts, "focus_window", side_effect=lambda a: events.append(f"focus:{a}") or True), \
+             mock.patch.object(agy_accounts, "launch_resumed_session", side_effect=lambda *a, **kw: events.append("launch") or True), \
+             mock.patch.object(agy_accounts, "wait_for_new_window", return_value=new_win), \
+             mock.patch.object(agy_accounts, "swap_windows", side_effect=lambda a, b: events.append(f"swap:{a}:{b}") or True), \
+             mock.patch.object(agy_accounts, "terminate_session_pid", side_effect=lambda p: events.append(f"term:{p}") or True), \
+             mock.patch.object(agy_accounts, "proc_has_other_children", return_value=False), \
+             mock.patch.object(agy_accounts, "close_window", side_effect=lambda a: events.append(f"close:{a}") or True), \
+             mock.patch.object(agy_accounts, "wait_for_window_gone", side_effect=lambda a: events.append(f"gone:{a}") or True):
+            rc = agy_accounts.cmd_restart_worker(use_pending_file=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            events,
+            ["focus:0xfoot", "launch", "swap:0xnew:0xfoot", "term:202", "close:0xfoot", "gone:0xfoot", "focus:0xnew"],
+        )
+
+    def test_restart_worker_background_workspace_maximized_and_floating(self) -> None:
+        # Background workspace maximized tiled window
+        old_bg = {
+            "address": "0xbg",
+            "pid": 400,
+            "class": "org.omarchy.agent",
+            "workspace": {"id": 3, "name": "3", "type": "normal"},
+            "floating": False,
+            "fullscreen": 1,
+            "pinned": False,
+            "at": [12, 55],
+            "size": [2136, 1373],
+        }
+        new_bg = {
+            "address": "0xbgnew",
+            "pid": 410,
+            "class": "org.omarchy.agent",
+            "workspace": {"id": 1, "name": "1", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "mapped": True,
+        }
+        active_ws1 = {
+            "address": "0xws1",
+            "pid": 900,
+            "class": "google-chrome",
+            "workspace": {"id": 1, "name": "1", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+        }
+        events: list[str] = []
+
+        def fake_hypr_json(subcmd: str):
+            if subcmd == "clients":
+                return [active_ws1, old_bg]
+            if subcmd == "activewindow":
+                return active_ws1
+            if subcmd == "monitors":
+                return [{"focused": True, "activeWorkspace": {"id": 1, "name": "1"}}]
+            return None
+
+        session = {"pid": 401, "cwd": str(self.root), "conversationId": "conv-bg", "resumeArgv": ["agy", "--conversation", "conv-bg"]}
+        agy_accounts.atomic_write_private(agy_accounts.pending_restart_file(), json.dumps([session]))
+
+        with mock.patch.object(agy_accounts, "hypr_json", side_effect=fake_hypr_json), \
+             mock.patch.object(agy_accounts, "match_session_window", return_value=(old_bg, None)), \
+             mock.patch.object(agy_accounts, "launch_resumed_session", side_effect=lambda *a, **kw: events.append(f"launch:{kw['app_id']}") or True), \
+             mock.patch.object(agy_accounts, "wait_for_new_window", return_value=new_bg), \
+             mock.patch.object(agy_accounts, "move_window_to_workspace_silent", side_effect=lambda a, ws: events.append(f"movews:{a}:{ws}") or True), \
+             mock.patch.object(agy_accounts, "wait_for_window_workspace", return_value=True), \
+             mock.patch.object(agy_accounts, "set_window_fullscreen", side_effect=lambda a, fs, enable: events.append(f"fs:{a}:{fs}:{enable}")), \
+             mock.patch.object(agy_accounts, "swap_windows", side_effect=lambda a, b: events.append(f"swap:{a}:{b}") or True), \
+             mock.patch.object(agy_accounts, "terminate_session_pid", side_effect=lambda p: events.append(f"term:{p}") or True), \
+             mock.patch.object(agy_accounts, "wait_for_window_gone", return_value=True), \
+             mock.patch.object(agy_accounts, "focus_window", side_effect=lambda a: events.append(f"focus:{a}") or True):
+            rc = agy_accounts.cmd_restart_worker(use_pending_file=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            events,
+            [
+                "launch:org.omarchy.agent",
+                "movews:0xbgnew:3",
+                "fs:0xbg:1:False",
+                "swap:0xbgnew:0xbg",
+                "term:401",
+                "fs:0xbgnew:1:True",
+                "focus:0xws1",
+            ],
+        )
+
+        # Floating pinned window keeps exact pixel geometry without swap
+        float_old = {
+            "address": "0xfl",
+            "pid": 500,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": True,
+            "fullscreen": 0,
+            "pinned": True,
+            "at": [220, 140],
+            "size": [900, 700],
+        }
+        float_new = {
+            "address": "0xflnew",
+            "pid": 510,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "mapped": True,
+        }
+        events.clear()
+        agy_accounts.atomic_write_private(agy_accounts.pending_restart_file(), json.dumps([session]))
+        with mock.patch.object(agy_accounts, "hypr_json", side_effect=lambda s: [float_old] if s == "clients" else (float_old if s == "activewindow" else [{"focused": True, "activeWorkspace": {"id": 2, "name": "2"}}])), \
+             mock.patch.object(agy_accounts, "match_session_window", return_value=(float_old, None)), \
+             mock.patch.object(agy_accounts, "launch_resumed_session", return_value=True), \
+             mock.patch.object(agy_accounts, "wait_for_new_window", return_value=float_new), \
+             mock.patch.object(agy_accounts, "set_window_floating", side_effect=lambda a, fl: events.append(f"float:{a}:{fl}") or True), \
+             mock.patch.object(agy_accounts, "set_window_geometry", side_effect=lambda a, x, y, w, h: events.append(f"geom:{a}:{x},{y},{w}x{h}")), \
+             mock.patch.object(agy_accounts, "pin_window", side_effect=lambda a: events.append(f"pin:{a}") or True), \
+             mock.patch.object(agy_accounts, "swap_windows", side_effect=lambda a, b: events.append("swap") or True), \
+             mock.patch.object(agy_accounts, "terminate_session_pid", return_value=True), \
+             mock.patch.object(agy_accounts, "wait_for_window_gone", return_value=True), \
+             mock.patch.object(agy_accounts, "focus_window", return_value=True):
+            rc = agy_accounts.cmd_restart_worker(use_pending_file=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(events, ["float:0xflnew:True", "geom:0xflnew:220,140,900x700", "pin:0xflnew"])
+
+    def test_restart_worker_busy_session_aborts_and_restores_layout(self) -> None:
+        old_win = {
+            "address": "0xold",
+            "pid": 600,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 1,
+            "pinned": False,
+            "at": [12, 55],
+            "size": [1061, 1373],
+        }
+        new_win = {
+            "address": "0xnew",
+            "pid": 610,
+            "class": "org.omarchy.agy",
+            "workspace": {"id": 2, "name": "2", "type": "normal"},
+            "floating": False,
+            "fullscreen": 0,
+            "mapped": True,
+        }
+        events: list[str] = []
+        session = {"pid": 601, "cwd": str(self.root), "conversationId": "conv-busy", "resumeArgv": ["agy", "--conversation", "conv-busy"]}
+        agy_accounts.atomic_write_private(agy_accounts.pending_restart_file(), json.dumps([session]))
+
+        with mock.patch.object(agy_accounts, "hypr_json", side_effect=lambda s: [old_win] if s == "clients" else (old_win if s == "activewindow" else [{"focused": True, "activeWorkspace": {"id": 2, "name": "2"}}])), \
+             mock.patch.object(agy_accounts, "match_session_window", return_value=(old_win, None)), \
+             mock.patch.object(agy_accounts, "focus_window", return_value=True), \
+             mock.patch.object(agy_accounts, "set_window_fullscreen", side_effect=lambda a, fs, enable: events.append(f"fs:{a}:{enable}")), \
+             mock.patch.object(agy_accounts, "launch_resumed_session", return_value=True), \
+             mock.patch.object(agy_accounts, "wait_for_new_window", return_value=new_win), \
+             mock.patch.object(agy_accounts, "swap_windows", side_effect=lambda a, b: events.append(f"swap:{a}:{b}") or True), \
+             mock.patch.object(agy_accounts, "terminate_session_pid", return_value=False), \
+             mock.patch.object(agy_accounts, "pid_matches_agy", return_value=True), \
+             mock.patch.object(agy_accounts, "pid_exited", return_value=False), \
+             mock.patch.object(agy_accounts, "close_window", side_effect=lambda a: events.append(f"close:{a}") or True), \
+             mock.patch.object(agy_accounts, "send_notification") as notify_mock:
+            rc = agy_accounts.cmd_restart_worker(use_pending_file=True)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            events,
+            ["fs:0xold:False", "swap:0xnew:0xold", "swap:0xold:0xnew", "close:0xnew", "fs:0xold:True"],
+        )
+        gates = list(agy_accounts.state_dir().glob(".restart-gate-*"))
+        self.assertEqual(len(gates), 1)
+        self.assertEqual(gates[0].read_text(encoding="utf-8"), "abort\n")
+        notify_mock.assert_called_once()
+
+    def test_gate_script_real_sh_go_and_abort(self) -> None:
+        gate_go = self.root / "gate-go"
+        out_go = self.root / "ran-go"
+        agy_accounts.atomic_write_private(gate_go, "wait\n")
+
+        def release_go():
+            time.sleep(0.08)
+            agy_accounts.atomic_write_private(gate_go, "go\n")
+
+        t = threading.Thread(target=release_go)
+        t.start()
+        res_go = subprocess.run(
+            ["sh", "-c", agy_accounts.GATE_SCRIPT, "_", str(gate_go), "sh", "-c", f"touch {out_go}"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        t.join()
+        self.assertEqual(res_go.returncode, 0)
+        self.assertTrue(out_go.exists())
+        self.assertFalse(gate_go.exists())
+
+        gate_abort = self.root / "gate-abort"
+        out_abort = self.root / "ran-abort"
+        agy_accounts.atomic_write_private(gate_abort, "wait\n")
+
+        def release_abort():
+            time.sleep(0.08)
+            agy_accounts.atomic_write_private(gate_abort, "abort\n")
+
+        t2 = threading.Thread(target=release_abort)
+        t2.start()
+        res_abort = subprocess.run(
+            ["sh", "-c", agy_accounts.GATE_SCRIPT, "_", str(gate_abort), "sh", "-c", f"touch {out_abort}"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        t2.join()
+        self.assertEqual(res_abort.returncode, 0)
+        self.assertFalse(out_abort.exists())
+        self.assertFalse(gate_abort.exists())
 
 
 if __name__ == "__main__":

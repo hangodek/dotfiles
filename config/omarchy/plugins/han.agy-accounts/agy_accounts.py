@@ -749,6 +749,42 @@ def discover_interactive_agy_sessions(proc_root: Path = Path("/proc")) -> list[d
     return sessions
 
 
+SHELL_NAMES = frozenset({"sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "mksh"})
+MUX_NAMES = frozenset({"tmux", "tmux: server", "tmux: client", "screen", "zellij"})
+GATE_SCRIPT = (
+    'gate="$1"; shift; n=0; '
+    'while [ "$n" -lt 500 ]; do '
+    'state=""; '
+    'if [ -r "$gate" ]; then IFS= read -r state < "$gate" 2>/dev/null || state=""; fi; '
+    'case "$state" in go) break ;; abort) rm -f "$gate" 2>/dev/null || true; exit 0 ;; esac; '
+    'sleep 0.02; n=$((n + 1)); '
+    'done; '
+    'rm -f "$gate" 2>/dev/null || true; '
+    'exec "$@"'
+)
+
+
+def read_proc_stat(pid: int, proc_root: Path = Path("/proc")) -> tuple[str, int, str] | None:
+    """Return (comm, ppid, state) from /proc/<pid>/stat, or None if unavailable."""
+    try:
+        raw = (proc_root / str(pid) / "stat").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    lparen = raw.find("(")
+    rparen = raw.rfind(")")
+    if lparen == -1 or rparen == -1 or rparen <= lparen:
+        return None
+    comm = raw[lparen + 1 : rparen]
+    fields = raw[rparen + 2 :].split()
+    if len(fields) < 2:
+        return None
+    try:
+        ppid = int(fields[1])
+    except ValueError:
+        return None
+    return comm, ppid, fields[0]
+
+
 def pid_matches_agy(pid: int, proc_root: Path = Path("/proc")) -> bool:
     entry = proc_root / str(pid)
     try:
@@ -761,19 +797,349 @@ def pid_matches_agy(pid: int, proc_root: Path = Path("/proc")) -> bool:
     return is_interactive_agy_argv(argv)
 
 
-def launch_resumed_session(session: dict[str, Any]) -> bool:
+def proc_ancestors(pid: int, proc_root: Path = Path("/proc")) -> list[tuple[int, str]]:
+    """Return [(pid, comm), ...] walking upward from pid toward init."""
+    chain: list[tuple[int, str]] = []
+    seen: set[int] = set()
+    cur = pid
+    while cur > 1 and cur not in seen and len(chain) < 32:
+        seen.add(cur)
+        info = read_proc_stat(cur, proc_root)
+        if info is None:
+            break
+        comm, ppid, _ = info
+        chain.append((cur, comm))
+        if ppid <= 1 or ppid == cur:
+            break
+        cur = ppid
+    return chain
+
+
+def proc_has_other_children(parent_pid: int, exclude_pid: int = 0, proc_root: Path = Path("/proc")) -> bool:
+    """Return True if parent_pid has any live non-zombie child other than exclude_pid."""
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return True
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        child_pid = int(entry.name)
+        if child_pid == exclude_pid:
+            continue
+        info = read_proc_stat(child_pid, proc_root)
+        if info is None:
+            continue
+        _, ppid, state = info
+        if ppid == parent_pid and state != "Z":
+            return True
+    return False
+
+
+def is_non_interactive_sh_c(pid: int, proc_root: Path = Path("/proc")) -> bool:
+    try:
+        raw_cmd = (proc_root / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return False
+    argv = [part.decode("utf-8", errors="ignore") for part in raw_cmd.split(b"\x00") if part]
+    return any(arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]) for arg in argv[1:])
+
+
+def match_session_window(
+    pid: int,
+    clients: list[dict[str, Any]],
+    proc_root: Path = Path("/proc"),
+    claimed_addrs: set[str] | None = None,
+) -> tuple[dict[str, Any] | None, int | None]:
+    """Match an agy PID to its Hyprland client window and optional sole-child shell PID.
+
+    Returns (client, close_shell_pid). Returns (None, None) when no unique Hyprland
+    window matches or closing the host window could destroy a multiplexer/sibling job.
+    """
+    if not clients:
+        return None, None
+    claimed = claimed_addrs or set()
+    by_pid: dict[int, list[dict[str, Any]]] = {}
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        addr = str(client.get("address") or "")
+        cpid = int(client.get("pid") or 0)
+        if not addr or addr in claimed or cpid <= 0:
+            continue
+        by_pid.setdefault(cpid, []).append(client)
+
+    ancestors = proc_ancestors(pid, proc_root)
+    if len(ancestors) < 2:
+        return None, None
+
+    for idx in range(1, len(ancestors)):
+        anc_pid, _ = ancestors[idx]
+        matches = by_pid.get(anc_pid)
+        if not matches:
+            continue
+
+        if len(matches) == 1:
+            client = matches[0]
+        else:
+            title_matches = [c for c in matches if "antigravity" in str(c.get("title") or "").lower()]
+            if len(title_matches) != 1:
+                return None, None
+            client = title_matches[0]
+
+        middle = ancestors[1:idx]
+        if not middle:
+            return client, None
+
+        for pos, (m_pid, m_comm) in enumerate(middle, start=1):
+            if m_comm in MUX_NAMES or m_comm not in (SHELL_NAMES | {"env", "agyd"}):
+                return None, None
+            child_below = ancestors[pos - 1][0]
+            if proc_has_other_children(m_pid, exclude_pid=child_below, proc_root=proc_root):
+                return None, None
+
+        top_middle_pid = middle[-1][0]
+        if proc_has_other_children(anc_pid, exclude_pid=top_middle_pid, proc_root=proc_root):
+            return None, None
+
+        if all(is_non_interactive_sh_c(m_pid, proc_root) for m_pid, m_comm in middle if m_comm in SHELL_NAMES):
+            return client, None
+        return client, top_middle_pid
+
+    return None, None
+
+
+def lua_quote(value: str) -> str:
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
+    return f'"{escaped}"'
+
+
+def hypr_json(subcmd: str) -> Any:
+    if not shutil.which("hyprctl"):
+        return None
+    try:
+        res = subprocess.run(
+            ["hyprctl", subcmd, "-j"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return json.loads(res.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return None
+
+
+def hypr_dispatch(lua_expr: str) -> bool:
+    if not shutil.which("hyprctl"):
+        return False
+    try:
+        res = subprocess.run(
+            ["hyprctl", "dispatch", lua_expr],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        return res.returncode == 0 and res.stdout.strip() == "ok"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def workspace_target(client: dict[str, Any]) -> str:
+    ws = client.get("workspace")
+    if not isinstance(ws, dict):
+        return ""
+    name = str(ws.get("name") or "")
+    if ws.get("type") == "special" or name.startswith("special:"):
+        return name
+    wid = ws.get("id")
+    if isinstance(wid, int) and wid > 0:
+        return str(wid)
+    return name
+
+
+def active_workspace_target(monitors: Any) -> str:
+    if not isinstance(monitors, list):
+        return ""
+    for focused_only in (True, False):
+        for mon in monitors:
+            if not isinstance(mon, dict):
+                continue
+            if focused_only and not mon.get("focused"):
+                continue
+            ws = mon.get("activeWorkspace") or {}
+            wid = ws.get("id")
+            if isinstance(wid, int) and wid > 0:
+                return str(wid)
+            name = str(ws.get("name") or "")
+            if name:
+                return name
+    return ""
+
+
+def proc_tree_contains_token(root_pid: int, token_bytes: bytes, proc_root: Path = Path("/proc")) -> bool:
+    """Return True if root_pid or any descendant process has token_bytes in cmdline."""
+    if root_pid <= 0:
+        return False
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return False
+
+    children_of: dict[int, list[int]] = {}
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        p = int(entry.name)
+        info = read_proc_stat(p, proc_root)
+        if info is not None:
+            children_of.setdefault(info[1], []).append(p)
+
+    queue = [root_pid]
+    seen: set[int] = set()
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        try:
+            raw_cmd = (proc_root / str(cur) / "cmdline").read_bytes()
+            if token_bytes in raw_cmd:
+                return True
+        except OSError:
+            pass
+        queue.extend(children_of.get(cur, ()))
+    return False
+
+
+def wait_for_new_window(
+    before_addrs: set[str],
+    gate_file: Path,
+    app_id: str,
+    timeout: float = 3.0,
+) -> dict[str, Any] | None:
+    token_bytes = str(gate_file).encode("utf-8", errors="ignore")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        clients = hypr_json("clients")
+        if isinstance(clients, list):
+            new_clients = [
+                c for c in clients
+                if isinstance(c, dict)
+                and c.get("address")
+                and c.get("mapped", True)
+                and str(c["address"]) not in before_addrs
+            ]
+            for client in new_clients:
+                if proc_tree_contains_token(int(client.get("pid") or 0), token_bytes):
+                    return client
+            class_matches = [
+                c for c in new_clients
+                if c.get("class") == app_id or c.get("initialClass") == app_id
+            ]
+            if len(class_matches) == 1:
+                return class_matches[0]
+        time.sleep(0.025)
+    return None
+
+
+def wait_for_window_gone(addr: str, timeout: float = 1.5) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        clients = hypr_json("clients")
+        if isinstance(clients, list):
+            if not any(isinstance(c, dict) and c.get("address") == addr for c in clients):
+                return True
+        time.sleep(0.025)
+    return False
+
+
+def wait_for_window_workspace(addr: str, target_ws: str, timeout: float = 0.6) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        clients = hypr_json("clients")
+        if isinstance(clients, list):
+            for c in clients:
+                if isinstance(c, dict) and c.get("address") == addr and workspace_target(c) == target_ws:
+                    return True
+        time.sleep(0.02)
+    return False
+
+
+def focus_window(addr: str) -> bool:
+    return hypr_dispatch(f"hl.dsp.focus({{ window = {lua_quote('address:' + addr)} }})")
+
+
+def swap_windows(addr_a: str, addr_b: str) -> bool:
+    return hypr_dispatch(
+        f"hl.dsp.window.swap({{ window = {lua_quote('address:' + addr_a)}, target = {lua_quote('address:' + addr_b)} }})"
+    )
+
+
+def move_window_to_workspace_silent(addr: str, ws: str) -> bool:
+    return hypr_dispatch(
+        f"hl.dsp.window.move({{ workspace = {lua_quote(ws)}, follow = false, window = {lua_quote('address:' + addr)} }})"
+    )
+
+
+def set_window_floating(addr: str, floating: bool) -> bool:
+    action = "on" if floating else "off"
+    return hypr_dispatch(
+        f"hl.dsp.window.float({{ action = {lua_quote(action)}, window = {lua_quote('address:' + addr)} }})"
+    )
+
+
+def set_window_geometry(addr: str, x: int, y: int, w: int, h: int) -> None:
+    target = lua_quote("address:" + addr)
+    hypr_dispatch(f"hl.dsp.window.resize({{ window = {target}, x = {int(w)}, y = {int(h)}, relative = false }})")
+    hypr_dispatch(f"hl.dsp.window.move({{ window = {target}, x = {int(x)}, y = {int(y)}, relative = false }})")
+
+
+def set_window_fullscreen(addr: str, fs_bits: int, enable: bool) -> None:
+    target = lua_quote("address:" + addr)
+    action = "set" if enable else "unset"
+    modes = ("maximized", "fullscreen") if enable else ("fullscreen", "maximized")
+    for mode in modes:
+        bit = 1 if mode == "maximized" else 2
+        if fs_bits & bit:
+            hypr_dispatch(
+                f"hl.dsp.window.fullscreen({{ window = {target}, mode = {lua_quote(mode)}, action = {lua_quote(action)} }})"
+            )
+
+
+def close_window(addr: str) -> bool:
+    return hypr_dispatch(f"hl.dsp.window.close({{ window = {lua_quote('address:' + addr)} }})")
+
+
+def pin_window(addr: str) -> bool:
+    return hypr_dispatch(f"hl.dsp.window.pin({{ window = {lua_quote('address:' + addr)} }})")
+
+
+def launch_resumed_session(
+    session: dict[str, Any],
+    gate_file: Path | None = None,
+    app_id: str = "org.omarchy.agy",
+) -> bool:
     cwd = str(session.get("cwd") or Path.home())
     if not os.path.isdir(cwd):
         cwd = str(Path.home())
     resume_argv = [str(x) for x in (session.get("resumeArgv") or ["agy", "--continue"])]
+    inner_argv = (
+        ["sh", "-c", GATE_SCRIPT, "_", str(gate_file), *resume_argv]
+        if gate_file is not None
+        else resume_argv
+    )
     launcher = shutil.which("omarchy-launch-tui")
     if launcher:
-        cmd = [launcher, "--app-id=org.omarchy.agy", "--title=◆ Antigravity", *resume_argv]
+        cmd = [launcher, f"--app-id={app_id}", "--title=◆ Antigravity", *inner_argv]
     else:
         term = shutil.which("xdg-terminal-exec")
         if not term:
             return False
-        cmd = [term, "--app-id=org.omarchy.agy", f"--dir={cwd}", "--", *resume_argv]
+        cmd = [term, f"--app-id={app_id}", f"--dir={cwd}", "--", *inner_argv]
     try:
         subprocess.Popen(
             cmd,
@@ -805,20 +1171,11 @@ def spawn_restart_worker(sessions: list[dict[str, Any]]) -> None:
         pass
 
 
-def pid_exited(pid: int) -> bool:
-    stat_path = Path(f"/proc/{pid}/stat")
-    if not stat_path.exists():
+def pid_exited(pid: int, proc_root: Path = Path("/proc")) -> bool:
+    info = read_proc_stat(pid, proc_root)
+    if info is None:
         return True
-    try:
-        raw = stat_path.read_text(encoding="utf-8", errors="ignore")
-        rparen = raw.rfind(")")
-        if rparen != -1:
-            fields = raw[rparen + 2 :].split()
-            if fields and fields[0] == "Z":
-                return True
-    except OSError:
-        return True
-    return False
+    return info[2] == "Z"
 
 
 def terminate_session_pid(pid: int) -> bool:
@@ -847,6 +1204,158 @@ def terminate_session_pid(pid: int) -> bool:
     return False
 
 
+def prune_stale_gate_files() -> None:
+    sdir = state_dir()
+    if not sdir.is_dir():
+        return
+    cutoff = time.time() - 120.0
+    try:
+        for item in sdir.glob(".restart-gate-*"):
+            try:
+                if item.stat().st_mtime < cutoff:
+                    item.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def make_restart_gate() -> Path:
+    sdir = state_dir()
+    sdir.mkdir(parents=True, exist_ok=True)
+    os.chmod(sdir, 0o700)
+    fd, gate_tmp = tempfile.mkstemp(prefix=".restart-gate-", dir=str(sdir))
+    os.close(fd)
+    gate_file = Path(gate_tmp)
+    atomic_write_private(gate_file, "wait\n")
+    return gate_file
+
+
+def restart_session_preserving_layout(
+    session: dict[str, Any],
+    old_win: dict[str, Any],
+    close_shell_pid: int | None,
+    active_ws: str,
+) -> tuple[bool, str, bool]:
+    """Replace old_win in-place in Hyprland before old_win closes, keeping exact slot/layout.
+
+    Returns (restarted_ok, new_addr, busy_still_running).
+    """
+    pid = int(session.get("pid") or 0)
+    old_addr = str(old_win["address"])
+    old_ws = workspace_target(old_win)
+    old_floating = bool(old_win.get("floating"))
+    old_fullscreen = int(old_win.get("fullscreen") or 0)
+    old_pinned = bool(old_win.get("pinned"))
+    old_at = old_win.get("at") if isinstance(old_win.get("at"), list) and len(old_win.get("at")) >= 2 else [0, 0]
+    old_size = old_win.get("size") if isinstance(old_win.get("size"), list) and len(old_win.get("size")) >= 2 else [0, 0]
+    old_class = str(old_win.get("class") or "")
+    app_id = old_class if old_class in ("org.omarchy.agy", "org.omarchy.agent") else "org.omarchy.agy"
+
+    snapshot_clients = hypr_json("clients") or []
+    other_fs: list[tuple[str, int]] = []
+    if isinstance(snapshot_clients, list):
+        for c in snapshot_clients:
+            if not isinstance(c, dict):
+                continue
+            c_addr = str(c.get("address") or "")
+            c_fs = int(c.get("fullscreen") or 0)
+            if c_addr and c_addr != old_addr and c_fs != 0 and workspace_target(c) == old_ws:
+                other_fs.append((c_addr, c_fs))
+
+    gate_file = make_restart_gate()
+    before_addrs = {
+        str(c["address"]) for c in snapshot_clients
+        if isinstance(c, dict) and c.get("address")
+    }
+
+    if not old_floating and old_ws and old_ws == active_ws:
+        if old_fullscreen != 0:
+            set_window_fullscreen(old_addr, old_fullscreen, enable=False)
+        focus_window(old_addr)
+
+    if not launch_resumed_session(session, gate_file=gate_file, app_id=app_id):
+        gate_file.unlink(missing_ok=True)
+        log_restart_event(f"relaunch pid={pid} addr={old_addr} ok=False (launch failed)")
+        return False, "", False
+
+    new_win = wait_for_new_window(before_addrs, gate_file, app_id)
+    if new_win is None:
+        # Hyprland did not report the new window in time; fall back to terminating and releasing gate.
+        exited = terminate_session_pid(pid)
+        if exited:
+            if close_shell_pid is not None and not proc_has_other_children(close_shell_pid, exclude_pid=pid):
+                close_window(old_addr)
+            atomic_write_private(gate_file, "go\n")
+            log_restart_event(f"relaunch pid={pid} addr={old_addr}->unknown ws={old_ws} ok=True (window wait fallback)")
+            return True, "", False
+        atomic_write_private(gate_file, "abort\n")
+        if old_fullscreen != 0:
+            set_window_fullscreen(old_addr, old_fullscreen, enable=True)
+        busy = pid_matches_agy(pid) and not pid_exited(pid)
+        return False, "", busy
+
+    new_addr = str(new_win["address"])
+    new_ws = workspace_target(new_win)
+    if old_ws and new_ws != old_ws:
+        move_window_to_workspace_silent(new_addr, old_ws)
+        wait_for_window_workspace(new_addr, old_ws)
+
+    swapped = False
+    if old_floating:
+        if not new_win.get("floating"):
+            set_window_floating(new_addr, True)
+        if old_size[0] > 0 and old_size[1] > 0:
+            set_window_geometry(new_addr, int(old_at[0]), int(old_at[1]), int(old_size[0]), int(old_size[1]))
+        if old_pinned:
+            pin_window(new_addr)
+    else:
+        if new_win.get("floating"):
+            set_window_floating(new_addr, False)
+        if old_fullscreen != 0 and old_ws != active_ws:
+            set_window_fullscreen(old_addr, old_fullscreen, enable=False)
+        swapped = swap_windows(new_addr, old_addr)
+
+    if not terminate_session_pid(pid):
+        atomic_write_private(gate_file, "abort\n")
+        if not old_floating and swapped:
+            swap_windows(old_addr, new_addr)
+        close_window(new_addr)
+        if old_fullscreen != 0:
+            set_window_fullscreen(old_addr, old_fullscreen, enable=True)
+        busy = pid_matches_agy(pid) and not pid_exited(pid)
+        return False, "", busy
+
+    if close_shell_pid is not None:
+        if not proc_has_other_children(close_shell_pid, exclude_pid=pid):
+            close_window(old_addr)
+            wait_for_window_gone(old_addr)
+        else:
+            # A background child appeared under the shell while stopping agy; keep old_win in its slot.
+            if not old_floating and swapped:
+                swap_windows(old_addr, new_addr)
+    else:
+        wait_for_window_gone(old_addr)
+    atomic_write_private(gate_file, "go\n")
+
+    if old_fullscreen != 0:
+        set_window_fullscreen(new_addr, old_fullscreen, enable=True)
+
+    if other_fs:
+        post_clients = hypr_json("clients") or []
+        if isinstance(post_clients, list):
+            fs_now = {str(c.get("address") or ""): int(c.get("fullscreen") or 0) for c in post_clients if isinstance(c, dict)}
+            for c_addr, orig_fs in other_fs:
+                if c_addr in fs_now and fs_now[c_addr] != orig_fs:
+                    set_window_fullscreen(c_addr, orig_fs, enable=True)
+
+    log_restart_event(
+        f"relaunch pid={pid} conv={session.get('conversationId') or 'continue'} "
+        f"addr={old_addr}->{new_addr} ws={old_ws} swapped={swapped} ok=True"
+    )
+    return True, new_addr, False
+
+
 def cmd_restart_worker(use_pending_file: bool = False) -> int:
     if use_pending_file:
         pfile = pending_restart_file()
@@ -871,6 +1380,15 @@ def cmd_restart_worker(use_pending_file: bool = False) -> int:
         log_restart_event("restart-worker: empty session list")
         return 0
 
+    prune_stale_gate_files()
+    clients = hypr_json("clients")
+    clients_list = clients if isinstance(clients, list) else []
+    active_win = hypr_json("activewindow")
+    orig_active_addr = str(active_win.get("address") or "") if isinstance(active_win, dict) else ""
+    active_ws = active_workspace_target(hypr_json("monitors"))
+    target_focus_addr = orig_active_addr
+    claimed_addrs: set[str] = set()
+
     still_running = []
     for session in sessions[:16]:
         if not isinstance(session, dict):
@@ -878,6 +1396,18 @@ def cmd_restart_worker(use_pending_file: bool = False) -> int:
         pid = int(session.get("pid") or 0)
         if pid <= 0:
             continue
+
+        old_win, close_shell_pid = match_session_window(pid, clients_list, claimed_addrs=claimed_addrs)
+        if old_win is not None:
+            old_addr = str(old_win["address"])
+            claimed_addrs.add(old_addr)
+            ok, new_addr, busy = restart_session_preserving_layout(session, old_win, close_shell_pid, active_ws)
+            if ok and new_addr and target_focus_addr == old_addr:
+                target_focus_addr = new_addr
+            if busy:
+                still_running.append(pid)
+            continue
+
         if not terminate_session_pid(pid):
             if pid_matches_agy(pid) and not pid_exited(pid):
                 still_running.append(pid)
@@ -886,6 +1416,15 @@ def cmd_restart_worker(use_pending_file: bool = False) -> int:
         time.sleep(0.15)
         launched = launch_resumed_session(session)
         log_restart_event(f"relaunch pid={pid} conv={session.get('conversationId') or 'continue'} ok={launched}")
+
+    if target_focus_addr and clients_list:
+        post_clients = hypr_json("clients")
+        if isinstance(post_clients, list):
+            for c in post_clients:
+                if isinstance(c, dict) and c.get("address") == target_focus_addr:
+                    if not active_ws or workspace_target(c) == active_ws:
+                        focus_window(target_focus_addr)
+                    break
 
     if still_running:
         pids = ", ".join(str(p) for p in still_running)
