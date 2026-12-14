@@ -60,6 +60,7 @@ BarWidget {
   property bool userIdle: false
   property bool sleeping: false
   property bool lidClosed: false
+  property bool startupInitDone: false
   property double idleBackdateMs: 0
   property double lockStartedAtMs: 0
   property double lastTickMs: 0
@@ -485,8 +486,9 @@ BarWidget {
   }
 
   function initStartup() {
-    if (root.lastTickMs > 0) return
-    root.lastTickMs = Date.now()
+    if (root.startupInitDone) return
+    root.startupInitDone = true
+    if (root.lastTickMs <= 0) root.lastTickMs = Date.now()
     if (root.isPreviewMode) {
       root.activeTip = Logic.pickTip(root.previewBreakType || "micro", 0)
       return
@@ -526,7 +528,11 @@ BarWidget {
 
   onBarChanged: if (root.bar) root.initStartup()
   Component.onCompleted: root.initStartup()
-  Component.onDestruction: sleepMonitorProc.running = false
+  Component.onDestruction: {
+    tickTimer.stop()
+    lidInitProc.running = false
+    sleepMonitorProc.running = false
+  }
 
   onIdleMonitorTimeoutSecChanged: if (!isPreviewMode && !idleMonitor.isIdle) idleMonitorRearmTimer.restart()
 
@@ -616,6 +622,7 @@ BarWidget {
           root.persistStateNow()
         } else if (s.indexOf("PrepareForSleep (false") !== -1) {
           root.sleeping = false
+          lidInitProc.running = true
           root.stepTimersNow()
           root.persistStateNow()
         } else if (s.indexOf("LidClosed") !== -1) {

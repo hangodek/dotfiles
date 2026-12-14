@@ -136,8 +136,44 @@ Item {
     }
   }
 
+  Process {
+    id: sleepMonitorProc
+    command: [
+      "stdbuf",
+      "-oL",
+      "gdbus",
+      "monitor",
+      "--system",
+      "--dest",
+      "org.freedesktop.login1",
+      "--object-path",
+      "/org/freedesktop/login1"
+    ]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var s = String(line || "")
+        if (s.indexOf("PrepareForSleep (true") !== -1) {
+          root.suspending = true
+          root.lastSuspendAtMs = Date.now()
+          root.logEvent("system-sleep")
+        } else if (s.indexOf("PrepareForSleep (false") !== -1) {
+          root.suspending = false
+          root.lastSuspendAtMs = Date.now()
+          rearmTimer.restart()
+          root.logEvent("woke-from-sleep")
+        }
+      }
+    }
+  }
+
   Component.onCompleted: {
+    sleepMonitorProc.running = true
     logEvent("service-ready timeout=" + root.timeoutSeconds + "s onBattery=" + UPower.onBattery)
+  }
+
+  Component.onDestruction: {
+    rearmTimer.stop()
+    sleepMonitorProc.running = false
   }
 
   ShellIpc {

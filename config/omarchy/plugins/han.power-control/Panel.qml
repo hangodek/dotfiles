@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.UPower
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -96,8 +97,10 @@ Panel {
   property bool _queueBusy: false
   property bool applyingTdp: false
   property bool _needsReconcile: false
+  property double _lastSampleMs: 0
 
   readonly property bool commandBusy: controlProc.running || _queueBusy
+  readonly property bool isPreviewMode: previewFanMode !== "" || previewEcMode !== "" || previewFanPct >= 0
   readonly property string effectiveFanMode: previewFanMode !== "" ? previewFanMode : fanMode
   readonly property string effectiveEcMode: previewEcMode !== "" ? previewEcMode : ecMode
   readonly property bool showFanSection: hasPanafan || previewFanMode !== ""
@@ -243,7 +246,7 @@ Panel {
   }
 
   function powerSourceArg() {
-    return (!acOnline || batStatus === "Discharging") ? "battery" : "ac"
+    return UPower.onBattery ? "battery" : "ac"
   }
 
   function triggerFreshCurveApply() {
@@ -440,11 +443,30 @@ Panel {
     if (!hasRootHelper && !probeProc.running) probeProc.running = true
   }
 
+  function handleWakeRecovery() {
+    if (isPreviewMode) return
+    lastPeakTempC = -1
+    appliedCurvePct = -1
+    if (opened) close()
+    resumeReconcileTimer.restart()
+  }
+
   function sampleTick() {
-    if (cpuTempPath !== "") cpuTempFile.reload()
+    var nowMs = Date.now()
+    var wakeJump = _lastSampleMs > 0 && Math.abs(nowMs - _lastSampleMs) > Math.max(15000, sampleTimer.interval * 3)
+    _lastSampleMs = nowMs
+    if (wakeJump) {
+      handleWakeRecovery()
+      return
+    }
+    if (resumeReconcileTimer.running) return
+
+    if (cpuTempPath !== "" && (opened || fanMode === "custom")) cpuTempFile.reload()
     if (coolingCurPath !== "") coolingCurFile.reload()
-    if (acOnlinePath !== "") acOnlineFile.reload()
-    if (batStatusPath !== "") batStatusFile.reload()
+    if (opened) {
+      if (acOnlinePath !== "") acOnlineFile.reload()
+      if (batStatusPath !== "") batStatusFile.reload()
+    }
     if (opened || barMode === "Full") {
       if (raplPl1Path !== "") raplPl1File.reload()
       if (raplPl2Path !== "") raplPl2File.reload()
@@ -482,7 +504,21 @@ Panel {
     discoveryProc.running = true
   }
 
-  // ---- Background Loop & Post-Profile Drift Reconcile ----
+  Component.onDestruction: {
+    sampleTimer.stop()
+    postProfileReconcileTimer.stop()
+    resumeReconcileTimer.stop()
+  }
+
+  Connections {
+    target: root.bar
+    function onSessionLockedChanged() {
+      if (root.bar && root.bar.sessionLocked && root.opened) root.close()
+      else if (root.bar && !root.bar.sessionLocked) root.sampleTick()
+    }
+  }
+
+  // ---- Background Loop & Post-Profile / Post-Resume Drift Reconcile ----
   Timer {
     id: sampleTimer
     interval: root.opened ? root.openRefreshMs : (root.fanMode === "custom" ? 2500 : root.closedRefreshMs)
@@ -499,6 +535,24 @@ Panel {
       if (root.coolingCurPath !== "") coolingCurFile.reload()
       if (root.fanMode === "custom") root.evaluateAndApplyCurve(true)
       else if (root.fanMode === "manual") root.reconcileFanDrift()
+    }
+  }
+
+  // Runs after panafanpwrd-resume.service finishes resetting EC/TDP state on wake.
+  Timer {
+    id: resumeReconcileTimer
+    interval: 750
+    repeat: false
+    onTriggered: {
+      if (root.isPreviewMode) return
+      if (root.hasPanafan && root.ecMode !== "") {
+        root.enqueueCmd(["panafanpwr", "power-mode", root.ecMode], "ec")
+      }
+      if (root.hasRootHelper && root.hasSavedState) {
+        var clamped = Logic.clampRaplLimits(root.pendingPl1W, root.pendingPl2W, root.hwBounds)
+        root.enqueueCmd(["sudo", "-n", root.ctlBin, "set-tdp", String(clamped.pl1W * 1000000), String(clamped.pl2W * 1000000)], "tdp")
+      }
+      root.syncFanHardware()
     }
   }
 

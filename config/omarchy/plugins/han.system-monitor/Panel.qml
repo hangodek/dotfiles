@@ -479,6 +479,14 @@ Panel {
     settings: root.settings
     panelOpen: root.opened
     tooltipActive: button.tooltipHovered || iconButton.tooltipHovered
+    sessionLocked: !!(root.bar && root.bar.sessionLocked)
+  }
+
+  Connections {
+    target: root.bar
+    function onSessionLockedChanged() {
+      if (root.bar && root.bar.sessionLocked && root.opened) root.close()
+    }
   }
 
   ShellIpc {

@@ -796,6 +796,9 @@ BarWidget {
   Component.onCompleted: root.initStartup()
   Component.onDestruction: {
     root.stopAudio()
+    startupGeoTimer.stop()
+    tickTimer.stop()
+    lidInitProc.running = false
     sleepMonitorProc.running = false
   }
 
@@ -956,6 +959,7 @@ BarWidget {
           root.close()
         } else if (s.indexOf("PrepareForSleep (false") !== -1) {
           root.sleeping = false
+          lidInitProc.running = true
           if (!root.isPreviewMode) root.updateNow(true)
         } else if (s.indexOf("LidClosed") !== -1) {
           if (s.indexOf("<true>") !== -1) {

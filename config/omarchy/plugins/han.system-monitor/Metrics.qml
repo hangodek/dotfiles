@@ -9,6 +9,7 @@ Item {
   property var settings: ({})
   property bool panelOpen: false
   property bool tooltipActive: false
+  property bool sessionLocked: false
 
   readonly property string pluginDir: {
     var url = String(Qt.resolvedUrl("."))
@@ -225,24 +226,21 @@ Item {
   function sample() {
     statFile.reload()
     memoryFile.reload()
-    networkFile.reload()
     if (panelOpen || tooltipActive) {
+      networkFile.reload()
       diskFile.reload()
       loadFile.reload()
       uptimeFile.reload()
+      if ((_routeSampleTick % 6) === 0 || autoInterface === "") routeFile.reload()
+      _routeSampleTick++
     }
     if (cpuTempPath !== "") temperatureFile.reload()
     if (gpuBusyPath !== "") gpuBusyFile.reload()
     if (gpuIdleMsPath !== "") gpuIdleMsFile.reload()
     if (gpuTempPath !== "" && (panelOpen || tooltipActive)) gpuTemperatureFile.reload()
 
-    if (panelOpen || tooltipActive || (_routeSampleTick % 6) === 0) {
-      routeFile.reload()
-    }
-    _routeSampleTick++
-
-    // Secondary telemetry is refreshed when the panel is open or Power mode needs it.
-    if (panelOpen || barMode === "Power") {
+    // Secondary telemetry is refreshed when the panel or tooltip is open, or Power mode needs it.
+    if (panelOpen || tooltipActive || barMode === "Power") {
       if (batStatusPath !== "") batStatusFile.reload()
       if (batPowerPath !== "") {
         batPowerFile.reload()
@@ -407,10 +405,11 @@ Item {
   }
 
   onTooltipActiveChanged: {
-    if (tooltipActive && !panelOpen) {
-      loadFile.reload()
-      uptimeFile.reload()
-    }
+    if (tooltipActive && !panelOpen) sample()
+  }
+
+  onSessionLockedChanged: {
+    if (!sessionLocked) sample()
   }
 
   Timer {
@@ -448,7 +447,7 @@ Item {
     id: sampleTimer
     interval: root.panelOpen ? root.openRefreshMs : root.closedRefreshMs
     repeat: true
-    running: true
+    running: !root.sessionLocked || root.panelOpen
     onTriggered: root.sample()
   }
 

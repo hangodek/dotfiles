@@ -449,6 +449,17 @@ BarWidget {
     }
   }
 
+  Connections {
+    target: root.bar
+    function onSessionLockedChanged() {
+      if (root.bar && root.bar.sessionLocked && root.panelOpened) {
+        root.close()
+      } else if (root.bar && !root.bar.sessionLocked && !root.isPreviewMode) {
+        root.runStatusCmd("status")
+      }
+    }
+  }
+
   onDisplayTitleChanged: syncPositionFromSource()
   onIsPlayingChanged: syncPositionFromSource()
 

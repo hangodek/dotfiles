@@ -272,7 +272,8 @@ BarWidget {
     path: root.stateFilePath
     onTextChanged: {
       if (!root.loadedOnce || helperProc.running) return
-      if (Date.now() - root.lastHelperExitMs < 1500) return
+      var elapsed = Date.now() - root.lastHelperExitMs
+      if (elapsed >= 0 && elapsed < 1500) return
       root.runStatus(false, root.popupOpen)
     }
   }
@@ -290,6 +291,13 @@ BarWidget {
 
   onBarChanged: if (root.bar) root.startInitialLoad()
   Component.onCompleted: root.startInitialLoad()
+
+  Connections {
+    target: root.bar
+    function onSessionLockedChanged() {
+      if (root.bar && root.bar.sessionLocked && root.popupOpen) root.close()
+    }
+  }
 
   WidgetButton {
     id: button
