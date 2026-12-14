@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import sys
+
+DEFAULT_BOUNDS = (7_000_000, 28_000_000, 28_000_000, 60_000_000)
+STRICT_INT_RE = re.compile(r"^[0-9]+$")
+
+
+def sysfs_path(*parts: str) -> str:
+    root = os.environ.get("HAN_SYSFS_ROOT") or "/sys"
+    return os.path.join(root, *parts)
+
+
+def read_int_file(path: str) -> int:
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = fh.read().strip()
+    if not STRICT_INT_RE.fullmatch(raw):
+        raise ValueError(f"Non-integer sysfs value in {path}: {raw!r}")
+    return int(raw, 10)
+
+
+def read_opt_str(path: str) -> str | None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def read_bounds() -> tuple[int, int, int, int]:
+    names = (
+        "power_limit_0_min_uw",
+        "power_limit_0_max_uw",
+        "power_limit_1_min_uw",
+        "power_limit_1_max_uw",
+    )
+    values: list[int] = []
+    for name, fallback in zip(names, DEFAULT_BOUNDS):
+        path = sysfs_path("bus/pci/devices/0000:00:04.0/power_limits", name)
+        try:
+            values.append(read_int_file(path))
+        except (OSError, ValueError):
+            values.append(fallback)
+    return values[0], values[1], values[2], values[3]
+
+
+def pick_read_zone() -> tuple[str, str]:
+    mmio = "intel-rapl-mmio:0"
+    rapl = "intel-rapl:0"
+    mmio_dir = sysfs_path("class/powercap", mmio)
+    rapl_dir = sysfs_path("class/powercap", rapl)
+    req = ("energy_uj", "constraint_0_power_limit_uw", "constraint_1_power_limit_uw")
+
+    def has_files(d: str) -> bool:
+        return os.path.isdir(d) and all(os.path.exists(os.path.join(d, f)) for f in req)
+
+    mmio_ok = has_files(mmio_dir)
+    rapl_ok = has_files(rapl_dir)
+    if mmio_ok:
+        # Prefer MSR RAPL only when MMIO is explicitly disabled while MSR is enabled.
+        if (
+            read_opt_str(os.path.join(mmio_dir, "enabled")) == "0"
+            and rapl_ok
+            and read_opt_str(os.path.join(rapl_dir, "enabled")) == "1"
+        ):
+            return rapl, rapl_dir
+        return mmio, mmio_dir
+    if rapl_ok:
+        return rapl, rapl_dir
+    raise FileNotFoundError("No readable RAPL powercap zone found")
+
+
+def cmd_read() -> int:
+    _zone, zone_dir = pick_read_zone()
+    energy_uj = read_int_file(os.path.join(zone_dir, "energy_uj"))
+    pl1_uw = read_int_file(os.path.join(zone_dir, "constraint_0_power_limit_uw"))
+    pl2_uw = read_int_file(os.path.join(zone_dir, "constraint_1_power_limit_uw"))
+    pl1_min, pl1_max, pl2_min, pl2_max = read_bounds()
+    payload = {
+        "ok": True,
+        "energyUj": energy_uj,
+        "pl1Uw": pl1_uw,
+        "pl2Uw": pl2_uw,
+        "minPl1Uw": pl1_min,
+        "maxPl1Uw": pl1_max,
+        "minPl2Uw": pl2_min,
+        "maxPl2Uw": pl2_max,
+    }
+    print(json.dumps(payload, separators=(",", ":")))
+    return 0
+
+
+def parse_strict_uint(raw: str, name: str) -> int:
+    if not STRICT_INT_RE.fullmatch(raw):
+        raise ValueError(f"Invalid integer for {name}: {raw!r}")
+    return int(raw, 10)
+
+
+def cmd_set_tdp(pl1_arg: str, pl2_arg: str) -> int:
+    pl1_uw = parse_strict_uint(pl1_arg, "pl1_uw")
+    pl2_uw = parse_strict_uint(pl2_arg, "pl2_uw")
+    pl1_min, pl1_max, pl2_min, pl2_max = read_bounds()
+
+    if not (pl1_min <= pl1_uw <= pl1_max):
+        raise ValueError(f"pl1_uw {pl1_uw} outside [{pl1_min}, {pl1_max}]")
+    if not (pl2_min <= pl2_uw <= pl2_max):
+        raise ValueError(f"pl2_uw {pl2_uw} outside [{pl2_min}, {pl2_max}]")
+    if pl2_uw < pl1_uw:
+        raise ValueError(f"pl2_uw {pl2_uw} must be >= pl1_uw {pl1_uw}")
+
+    mmio_dir = sysfs_path("class/powercap/intel-rapl-mmio:0")
+    rapl_dir = sysfs_path("class/powercap/intel-rapl:0")
+    targets: list[str] = []
+    if os.path.isdir(mmio_dir):
+        targets.append(mmio_dir)
+    if os.path.isdir(rapl_dir) and read_opt_str(os.path.join(rapl_dir, "enabled")) == "1":
+        targets.append(rapl_dir)
+    if not targets:
+        raise FileNotFoundError("No target RAPL powercap zone found")
+
+    writes: list[tuple[str, int]] = []
+    for zone_dir in targets:
+        c0 = os.path.join(zone_dir, "constraint_0_power_limit_uw")
+        c1 = os.path.join(zone_dir, "constraint_1_power_limit_uw")
+        if not os.path.exists(c0):
+            raise FileNotFoundError(f"Missing sysfs node: {c0}")
+        if not os.path.exists(c1):
+            raise FileNotFoundError(f"Missing sysfs node: {c1}")
+        writes.append((c0, pl1_uw))
+        writes.append((c1, pl2_uw))
+
+    for path, value in writes:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{value}\n")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 1 and argv[0] == "probe":
+        print("ok")
+        return 0
+    if len(argv) == 1 and argv[0] == "read":
+        return cmd_read()
+    if len(argv) == 3 and argv[0] == "set-tdp":
+        return cmd_set_tdp(argv[1], argv[2])
+    print("Usage: han-power-ctl <probe|read|set-tdp <pl1_uw> <pl2_uw>>", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError) as exc:
+        print(f"han-power-ctl: {exc}", file=sys.stderr)
+        sys.exit(1)

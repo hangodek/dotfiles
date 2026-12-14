@@ -56,7 +56,7 @@ def main():
         print(f"{FAIL} hyprctl configerrors:\n{res.stdout}{res.stderr}")
         failures += 1
 
-    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify", "han.idle-suspend"):
+    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify", "han.idle-suspend", "han.power-control"):
         plugin_dir = os.path.join(HOME, ".config/omarchy/plugins", plugin_name)
         p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
         if p_res.returncode == 0:
@@ -140,6 +140,21 @@ def main():
         print(f"{PASS} han.idle-suspend Logic tests")
     else:
         print(f"{FAIL} han.idle-suspend Logic tests:\n{is_js.stdout}{is_js.stderr}")
+        failures += 1
+
+    power_control_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.power-control/tests")
+    pc_js = subprocess.run(["node", os.path.join(power_control_tests, "test_logic.mjs")], capture_output=True, text=True)
+    if pc_js.returncode == 0:
+        print(f"{PASS} han.power-control Logic tests")
+    else:
+        print(f"{FAIL} han.power-control Logic tests:\n{pc_js.stdout}{pc_js.stderr}")
+        failures += 1
+
+    pc_sh = subprocess.run(["bash", os.path.join(power_control_tests, "test_discovery.sh")], capture_output=True, text=True)
+    if pc_sh.returncode == 0:
+        print(f"{PASS} han.power-control discovery tests")
+    else:
+        print(f"{FAIL} han.power-control discovery tests:\n{pc_sh.stdout}{pc_sh.stderr}")
         failures += 1
 
     sys.exit(1 if failures else 0)

@@ -56,8 +56,6 @@ Panel {
     + (hasGpuTemperature ? 1 : (hasGpuClock ? 1 : 0))
     + (hasGpuVram ? 1 : 0)
 
-  readonly property bool hasPowerSection: metrics.hasBattery || metrics.powerProfiles.length > 0 || metrics.cpuGovernor !== ""
-
   property bool showAllPlatformSensors: false
   property int armedKillPid: -1
   property bool cursorActive: false
@@ -258,36 +256,6 @@ Panel {
   function gpuVramPercent() {
     if (metrics.gpuVramTotal <= 0 || metrics.gpuVramUsed < 0) return -1
     return Math.max(0, Math.min(100, metrics.gpuVramUsed * 100 / metrics.gpuVramTotal))
-  }
-
-  function powerSummaryText() {
-    var parts = []
-    if (metrics.hasBattery) {
-      var batPart = (metrics.batStatus === "Discharging")
-        ? strings.t("power.battery").arg(Math.round(Math.max(0, metrics.batCapacity)))
-        : (strings.t("power.ac") + (metrics.batCapacity >= 0 ? " " + Math.round(metrics.batCapacity) + "%" : ""))
-      if ((metrics.batStatus === "Discharging" || metrics.batStatus === "Charging") && metrics.batteryWatts >= 0.2) {
-        batPart += " · " + Commons.I18n.formatNumber(metrics.batteryWatts, 1) + " W"
-      }
-      parts.push(batPart)
-    }
-    if (metrics.cpuEpp !== "") parts.push(metrics.cpuEpp)
-    else if (metrics.cpuGovernor !== "") parts.push(metrics.cpuGovernor)
-    return parts.join(" · ")
-  }
-
-  function profileOptions() {
-    var opts = []
-    for (var i = 0; i < metrics.powerProfiles.length; i++) {
-      var p = String(metrics.powerProfiles[i])
-      var key = "power.profile." + p
-      var label = strings.t(key)
-      opts.push({
-        value: p,
-        label: label === key ? p : label
-      })
-    }
-    return opts
   }
 
   function isPrimaryPlatformSensor(sensor) {
@@ -954,50 +922,6 @@ Panel {
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
-            }
-          }
-
-          // ---------- Power & Profile ----------
-          Column {
-            width: parent.width
-            spacing: Style.space(6)
-            visible: root.hasPowerSection
-
-            PanelSeparator { foreground: root.foreground }
-
-            SectionHeading {
-              title: strings.t("section.power")
-              value: root.powerSummaryText()
-            }
-
-            Row {
-              id: profileButtonsRow
-              visible: metrics.powerProfiles.length > 0
-              width: parent.width
-              spacing: Style.space(6)
-
-              readonly property real cellWidth: metrics.powerProfiles.length > 0
-                ? (width - spacing * (metrics.powerProfiles.length - 1)) / metrics.powerProfiles.length
-                : 0
-
-              Repeater {
-                model: root.profileOptions()
-
-                Button {
-                  required property var modelData
-                  width: profileButtonsRow.cellWidth
-                  text: modelData.label
-                  fontSize: Style.font.caption
-                  foreground: root.foreground
-                  accent: root.accent
-                  fontFamily: root.fontFamily
-                  horizontalPadding: Style.space(6)
-                  verticalPadding: Style.space(5)
-                  bordered: true
-                  active: metrics.activePowerProfile === modelData.value
-                  onClicked: metrics.setPowerProfile(modelData.value)
-                }
-              }
             }
           }
 

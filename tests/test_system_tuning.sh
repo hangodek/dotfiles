@@ -3,6 +3,8 @@ set -euo pipefail
 
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TUNER="$DOTFILES/system/usr/local/bin/han-power-tuning"
+CTL="$DOTFILES/system/usr/local/bin/han-power-ctl"
+SUDOERS_CTL="$DOTFILES/system/etc/sudoers.d/99-han-power-ctl"
 UNIT="$DOTFILES/system/etc/systemd/system/han-power-profile-watcher.service"
 THERMALD_DROPIN="$DOTFILES/system/etc/systemd/system/thermald.service.d/20-panasonic-no-adaptive.conf"
 ACPI_LOAD="$DOTFILES/system/etc/modules-load.d/acpi_call.conf"
@@ -17,10 +19,15 @@ assert_eq() {
   fi
 }
 
-# 1. Verify bash syntax across all system scripts and this test.
+# 1. Verify bash/python/sudoers syntax across system scripts and this test.
 while IFS= read -r script; do
   bash -n "$script"
 done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh")
+[[ -x "$CTL" ]]
+python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$CTL"
+if command -v visudo >/dev/null 2>&1; then
+  visudo -cf "$SUDOERS_CTL" >/dev/null
+fi
 
 # 2. Verify static unit/config invariants.
 grep -qx 'WantedBy=graphical\.target' "$UNIT"
@@ -29,7 +36,26 @@ grep -qx 'ExecStart=' "$THERMALD_DROPIN"
 grep -qx 'ExecStart=/usr/bin/thermald --systemd --dbus-enable' "$THERMALD_DROPIN"
 grep -qx 'acpi_call' "$ACPI_LOAD"
 grep -qx '# platform_id_override = CFSV1-2' "$PANAFAN_CONF"
+grep -qx '\[platform\.CFSV1-2\.profile\.balanced\]' "$PANAFAN_CONF"
+grep -qx '\[platform\.CFSV1-2\.profile\.power-saver\]' "$PANAFAN_CONF"
+grep -qx 'fan_profile = cool' "$PANAFAN_CONF"
+! grep -qx 'fan_profile = quiet' "$PANAFAN_CONF"
+python3 -B - "$PANAFAN_CONF" <<'PY'
+import configparser, sys
+cfg = configparser.ConfigParser(inline_comment_prefixes=("#",))
+cfg.read(sys.argv[1], encoding="utf-8")
+for prof in ("balanced", "power-saver"):
+    sec = f"platform.CFSV1-2.profile.{prof}"
+    assert cfg.get(sec, "power_mode") == "eco", sec
+    assert cfg.get(sec, "fan_profile") == "cool", sec
+PY
+grep -qx '%wheel ALL=(root) NOPASSWD: /usr/local/bin/han-power-ctl' "$SUDOERS_CTL"
+[[ "$(tail -c1 "$SUDOERS_CTL" | wc -l)" -eq 1 ]]
 grep -q 'install_panasonic_fan_control' "$APPLY_SCRIPT"
+grep -q 'han-power-ctl' "$APPLY_SCRIPT"
+grep -q '99-han-power-ctl' "$APPLY_SCRIPT"
+grep -q 'visudo -cf' "$APPLY_SCRIPT"
+grep -q 'platform\\\.CFSV1-2\\\.profile\\\.balanced' "$APPLY_SCRIPT"
 grep -q 'multi-user\.target\.wants/han-power-profile-watcher\.service' "$APPLY_SCRIPT"
 grep -q 'graphical\.target\.wants/panafanpwrd-ppd\.service' "$APPLY_SCRIPT"
 grep -q 'systemctl restart panafanpwrd\.socket' "$APPLY_SCRIPT"
@@ -126,5 +152,120 @@ assert_eq "$(<"$SYS_I915/class/drm/card1/gt_min_freq_mhz")" "100" "i915 power-sa
 run_tuner "$SYS_I915" "balanced" "$TMP_ROOT/iw_i915.log"
 assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:00:04.0/power/control")" "on" "i915 balanced proc_thermal"
 assert_eq "$(<"$SYS_I915/class/drm/card1/gt_min_freq_mhz")" "350" "i915 balanced gt_min_freq_mhz"
+
+# 4. Verify han-power-ctl against mock sysfs fixtures.
+assert_fail() {
+  local label=$1
+  shift
+  if "$@" >/dev/null 2>&1; then
+    echo "FAIL [$label]: expected non-zero exit" >&2
+    exit 1
+  fi
+}
+
+SYS_RAPL="$TMP_ROOT/sys_rapl"
+mkdir -p \
+  "$SYS_RAPL/class/powercap/intel-rapl-mmio:0" \
+  "$SYS_RAPL/class/powercap/intel-rapl:0" \
+  "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits"
+printf '1\n' > "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/enabled"
+printf '123456789\n' > "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/energy_uj"
+printf '28000000\n' > "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw"
+printf '60000000\n' > "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
+printf '0\n' > "$SYS_RAPL/class/powercap/intel-rapl:0/enabled"
+printf '987654321\n' > "$SYS_RAPL/class/powercap/intel-rapl:0/energy_uj"
+printf '28000000\n' > "$SYS_RAPL/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"
+printf '60000000\n' > "$SYS_RAPL/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"
+printf '7000000\n' > "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits/power_limit_0_min_uw"
+printf '28000000\n' > "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits/power_limit_0_max_uw"
+printf '35000000\n' > "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits/power_limit_1_min_uw"
+printf '60000000\n' > "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits/power_limit_1_max_uw"
+
+assert_eq "$(HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" probe)" "ok" "han-power-ctl probe"
+assert_fail "probe extra arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" probe extra
+assert_fail "no args" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL"
+assert_fail "unknown subcommand" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" bogus
+
+READ_JSON=$(HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" read)
+python3 -B - "$READ_JSON" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+expected = {
+    "ok": True,
+    "energyUj": 123456789,
+    "pl1Uw": 28000000,
+    "pl2Uw": 60000000,
+    "minPl1Uw": 7000000,
+    "maxPl1Uw": 28000000,
+    "minPl2Uw": 35000000,
+    "maxPl2Uw": 60000000,
+}
+assert data == expected, f"unexpected read JSON: {data}"
+PY
+
+# Fallback to intel-rapl:0 and default bounds when mmio/power_limits are absent.
+SYS_RAPL_FB="$TMP_ROOT/sys_rapl_fb"
+mkdir -p "$SYS_RAPL_FB/class/powercap/intel-rapl:0"
+printf '1\n' > "$SYS_RAPL_FB/class/powercap/intel-rapl:0/enabled"
+printf '987654321\n' > "$SYS_RAPL_FB/class/powercap/intel-rapl:0/energy_uj"
+printf '15000000\n' > "$SYS_RAPL_FB/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"
+printf '40000000\n' > "$SYS_RAPL_FB/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"
+FB_JSON=$(HAN_SYSFS_ROOT="$SYS_RAPL_FB" "$CTL" read)
+python3 -B - "$FB_JSON" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["energyUj"] == 987654321
+assert data["pl1Uw"] == 15000000 and data["pl2Uw"] == 40000000
+assert data["minPl1Uw"] == 7000000 and data["maxPl1Uw"] == 28000000
+assert data["minPl2Uw"] == 28000000 and data["maxPl2Uw"] == 60000000
+PY
+assert_fail "read missing zones" env HAN_SYSFS_ROOT="$TMP_ROOT/empty_sysfs" "$CTL" read
+
+# Valid set-tdp with intel-rapl:0 disabled leaves intel-rapl:0 untouched.
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 45000000
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "15000000" "set-tdp mmio pl1"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "45000000" "set-tdp mmio pl2"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")" "28000000" "set-tdp disabled rapl0 pl1 unchanged"
+
+# When intel-rapl:0 is enabled, both zones are updated.
+printf '1\n' > "$SYS_RAPL/class/powercap/intel-rapl:0/enabled"
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 20000000 50000000
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "20000000" "set-tdp dual mmio pl1"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "50000000" "set-tdp dual mmio pl2"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")" "20000000" "set-tdp dual rapl0 pl1"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl:0/constraint_1_power_limit_uw")" "50000000" "set-tdp dual rapl0 pl2"
+
+# Out-of-range and malformed/injection args must fail without mutating sysfs.
+assert_fail "pl1 below min" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 6999999 50000000
+assert_fail "pl1 above max" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 28000001 50000000
+assert_fail "pl2 below min" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 20000000 34999999
+assert_fail "pl2 above max" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 20000000 60000001
+assert_fail "injection semicolon" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp '15000000;id' 45000000
+assert_fail "negative integer" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp -15000000 45000000
+assert_fail "plus sign" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp +15000000 45000000
+assert_fail "float arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000.5 45000000
+assert_fail "scientific notation" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15e6 45000000
+assert_fail "hex arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 0x100000 45000000
+assert_fail "whitespace arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp ' 15000000' 45000000
+assert_fail "empty arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp '' 45000000
+assert_fail "unicode digits" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp '١٥٠٠٠٠٠٠' 45000000
+assert_fail "missing arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000
+assert_fail "extra arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 45000000 1
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "20000000" "failed calls kept pl1"
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "50000000" "failed calls kept pl2"
+
+# Independent pl2 < pl1 check (with lowered pl2_min) and unwritable sysfs check.
+printf '7000000\n' > "$SYS_RAPL/bus/pci/devices/0000:00:04.0/power_limits/power_limit_1_min_uw"
+assert_fail "pl2 below pl1" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 20000000 15000000
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 20000000 20000000
+assert_eq "$(<"$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "20000000" "set-tdp pl2 equal pl1"
+
+if (( EUID != 0 )); then
+  chmod 0444 "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw"
+  assert_fail "unwritable sysfs" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 40000000
+  chmod 0644 "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw"
+fi
+rm -f "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
+assert_fail "missing sysfs constraint" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 40000000
 
 echo "System tuning tests passed!"

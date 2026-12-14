@@ -194,10 +194,7 @@ function parseDiscovery(raw) {
     zramAlgoPath: "",
     cpufreqCurPaths: [],
     cpufreqMaxPath: "",
-    cpufreqGovPath: "",
-    cpufreqEppPath: "",
     batStatusPath: "",
-    batCapacityPath: "",
     batPowerPath: "",
     batVoltagePath: "",
     batCurrentPath: "",
@@ -226,10 +223,7 @@ function parseDiscovery(raw) {
     else if (key === "zram_algo") result.zramAlgoPath = value
     else if (key === "cpufreq_cur" && value !== "") result.cpufreqCurPaths.push(value)
     else if (key === "cpufreq_max") result.cpufreqMaxPath = value
-    else if (key === "cpufreq_gov") result.cpufreqGovPath = value
-    else if (key === "cpufreq_epp") result.cpufreqEppPath = value
     else if (key === "bat_status") result.batStatusPath = value
-    else if (key === "bat_capacity") result.batCapacityPath = value
     else if (key === "bat_power") result.batPowerPath = value
     else if (key === "bat_voltage") result.batVoltagePath = value
     else if (key === "bat_current") result.batCurrentPath = value
@@ -395,22 +389,6 @@ function parseTopProcesses(raw) {
   return rows
 }
 
-function parsePowerProfiles(raw) {
-  var lines = String(raw || "").split("\n")
-  var list = []
-  var active = ""
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].trim()
-    if (line === "") continue
-    var parts = line.split("\t")
-    var name = sanitizeLabel(parts[0], 24)
-    if (name === "") continue
-    list.push(name)
-    if (parts[1] === "1") active = name
-  }
-  return { profiles: list, active: active }
-}
-
 function isProtectedProcess(comm) {
   var name = String(comm || "").toLowerCase()
   return name === "systemd" || name === "init" || name === "hyprland" ||
@@ -461,7 +439,6 @@ if (typeof module !== "undefined" && module.exports) {
     parseBatteryWatts: parseBatteryWatts,
     parseFilesystems: parseFilesystems,
     parseTopProcesses: parseTopProcesses,
-    parsePowerProfiles: parsePowerProfiles,
     isProtectedProcess: isProtectedProcess,
     peakValue: peakValue,
     maximumPercent: maximumPercent

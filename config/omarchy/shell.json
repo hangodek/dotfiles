@@ -83,6 +83,10 @@
           "barMode": "Temp"
         },
         {
+          "id": "han.power-control",
+          "barMode": "Compact"
+        },
+        {
           "id": "omarchy.camera"
         },
         {

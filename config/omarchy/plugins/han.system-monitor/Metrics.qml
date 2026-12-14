@@ -38,17 +38,13 @@ Item {
   property double uptimeSeconds: 0
   property real cpuTemperature: -1
 
-  // ---- CPU Clock & Governor ----
+  // ---- CPU Clock ----
   property var cpufreqCurPaths: []
   property var cpufreqValuesKhz: []
   property var _cpufreqBuf: []
   property bool _cpufreqDirty: false
   property string cpufreqMaxPath: ""
-  property string cpufreqGovPath: ""
-  property string cpufreqEppPath: ""
   property real cpuMaxMhz: -1
-  property string cpuGovernor: ""
-  property string cpuEpp: ""
 
   readonly property real cpuAvgMhz: {
     var sum = 0
@@ -86,21 +82,17 @@ Item {
   property double gpuVramTotal: -1
   property var gpuIdleSnapshot: null
 
-  // ---- Power & Profile ----
+  // ---- Battery / AC Telemetry ----
   property string batStatusPath: ""
-  property string batCapacityPath: ""
   property string batPowerPath: ""
   property string batVoltagePath: ""
   property string batCurrentPath: ""
   property string acOnlinePath: ""
   property string batStatus: ""
-  property real batCapacity: -1
   property string batPowerRaw: ""
   property string batVoltageRaw: ""
   property string batCurrentRaw: ""
   property bool acOnline: true
-  property var powerProfiles: []
-  property string activePowerProfile: ""
 
   readonly property real batteryWatts: Model.parseBatteryWatts(batPowerRaw, batVoltageRaw, batCurrentRaw)
   readonly property bool hasBattery: batStatusPath !== ""
@@ -264,10 +256,7 @@ Item {
     if (panelOpen) {
       if (gpuFreqActPath !== "") gpuFreqActFile.reload()
       if (gpuVramUsedPath !== "") gpuVramUsedFile.reload()
-      if (batCapacityPath !== "") batCapacityFile.reload()
       if (zramMmStatPath !== "") zramMmStatFile.reload()
-      if (cpufreqGovPath !== "") cpufreqGovFile.reload()
-      if (cpufreqEppPath !== "") cpufreqEppFile.reload()
 
       for (var c = 0; c < cpufreqViews.count; c++) {
         var cfv = cpufreqViews.objectAt(c)
@@ -322,14 +311,6 @@ Item {
     procActionError = ""
     killProc.command = ["kill", "-TERM", String(safePid)]
     killProc.running = true
-  }
-
-  function setPowerProfile(profile) {
-    if (!profile || powerSetProc.running) return
-    activePowerProfile = profile
-    var powerSource = (batStatus === "Discharging") ? "battery" : "ac"
-    powerSetProc.command = ["omarchy-powerprofiles-set", powerSource, String(profile)]
-    powerSetProc.running = true
   }
 
   function handleCpu(raw) {
@@ -419,7 +400,6 @@ Item {
     sample()
     if (panelOpen) {
       if (perCore.length === 0) quickCoreTimer.restart()
-      if (!powerListProc.running) powerListProc.running = true
     } else {
       quickCoreTimer.stop()
       perCore = []
@@ -619,11 +599,8 @@ Item {
   FileView { id: zramMmStatFile; path: root.zramMmStatPath; watchChanges: false; printErrors: false; onLoaded: root.zramStats = Model.parseZramMmStat(text(), root.zramDisksizeRaw) }
 
   FileView { id: cpufreqMaxFile; path: root.cpufreqMaxPath; watchChanges: false; printErrors: false; onLoaded: root.cpuMaxMhz = Model.parseMhzValue(text()) / 1000 }
-  FileView { id: cpufreqGovFile; path: root.cpufreqGovPath; watchChanges: false; printErrors: false; onLoaded: root.cpuGovernor = Model.sanitizeLabel(text(), 24) }
-  FileView { id: cpufreqEppFile; path: root.cpufreqEppPath; watchChanges: false; printErrors: false; onLoaded: root.cpuEpp = Model.sanitizeLabel(text(), 24) }
 
   FileView { id: batStatusFile; path: root.batStatusPath; watchChanges: false; printErrors: false; onLoaded: root.batStatus = Model.sanitizeLabel(text(), 24) }
-  FileView { id: batCapacityFile; path: root.batCapacityPath; watchChanges: false; printErrors: false; onLoaded: root.batCapacity = Model.parseGpuPercent(text()) }
   FileView { id: batPowerFile; path: root.batPowerPath; watchChanges: false; printErrors: false; onLoaded: root.batPowerRaw = String(text()) }
   FileView { id: batVoltageFile; path: root.batVoltagePath; watchChanges: false; printErrors: false; onLoaded: root.batVoltageRaw = String(text()) }
   FileView { id: batCurrentFile; path: root.batCurrentPath; watchChanges: false; printErrors: false; onLoaded: root.batCurrentRaw = String(text()) }
@@ -656,10 +633,7 @@ Item {
         root.zramMmStatPath = discovered.zramMmStatPath
         root.zramDisksizePath = discovered.zramDisksizePath
         root.cpufreqMaxPath = discovered.cpufreqMaxPath
-        root.cpufreqGovPath = discovered.cpufreqGovPath
-        root.cpufreqEppPath = discovered.cpufreqEppPath
         root.batStatusPath = discovered.batStatusPath
-        root.batCapacityPath = discovered.batCapacityPath
         root.batPowerPath = discovered.batPowerPath
         root.batVoltagePath = discovered.batVoltagePath
         root.batCurrentPath = discovered.batCurrentPath
@@ -712,8 +686,6 @@ Item {
         if (root.gpuVramTotalPath !== "") gpuVramTotalFile.reload()
         if (root.zramDisksizePath !== "") zramDisksizeFile.reload()
         if (root.cpufreqMaxPath !== "") cpufreqMaxFile.reload()
-        if (root.cpufreqGovPath !== "") cpufreqGovFile.reload()
-        if (root.cpufreqEppPath !== "") cpufreqEppFile.reload()
         root.sample()
       }
     }
@@ -746,28 +718,6 @@ Item {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.topProcesses = Model.parseTopProcesses(text)
-    }
-  }
-
-  Process {
-    id: powerListProc
-    command: ["omarchy-powerprofiles-list", "--active-state"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var parsed = Model.parsePowerProfiles(text)
-        root.powerProfiles = parsed.profiles
-        root.activePowerProfile = parsed.active
-      }
-    }
-  }
-
-  Process {
-    id: powerSetProc
-    onExited: {
-      if (!powerListProc.running) powerListProc.running = true
-      if (root.cpufreqGovPath !== "") cpufreqGovFile.reload()
-      if (root.cpufreqEppPath !== "") cpufreqEppFile.reload()
     }
   }
 

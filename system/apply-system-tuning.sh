@@ -61,7 +61,7 @@ install_panasonic_fan_control() {
     _aur_tmpdir=""
   fi
 
-  if [[ ! -f /etc/panafanpwrd.conf ]]; then
+  if [[ ! -f /etc/panafanpwrd.conf ]] || ! grep -Eq '^[[:space:]]*\[platform\.CFSV1-2\.profile\.balanced\]' /etc/panafanpwrd.conf; then
     install -Dm644 "$SCRIPT_DIR/etc/panafanpwrd.conf" /etc/panafanpwrd.conf
   fi
   local product_name=""
@@ -97,6 +97,11 @@ install -Dm644 "$SCRIPT_DIR/etc/systemd/system/han-power-profile-watcher.service
 install -Dm755 "$SCRIPT_DIR/etc/NetworkManager/dispatcher.d/99-han-power-tuning" /etc/NetworkManager/dispatcher.d/99-han-power-tuning
 install -Dm755 "$SCRIPT_DIR/usr/local/bin/han-power-tuning" /usr/local/bin/han-power-tuning
 install -Dm755 "$SCRIPT_DIR/usr/local/bin/han-power-profile-watcher" /usr/local/bin/han-power-profile-watcher
+install -Dm755 "$SCRIPT_DIR/usr/local/bin/han-power-ctl" /usr/local/bin/han-power-ctl
+if command -v visudo >/dev/null 2>&1; then
+  visudo -cf "$SCRIPT_DIR/etc/sudoers.d/99-han-power-ctl"
+fi
+install -Dm440 "$SCRIPT_DIR/etc/sudoers.d/99-han-power-ctl" /etc/sudoers.d/99-han-power-ctl
 
 if [[ -f /etc/default/limine ]] && grep -q 'no-read-workqueue' /etc/default/limine && ! grep -q 'no-write-workqueue' /etc/default/limine; then
   sed -i 's/no-read-workqueue/no-read-workqueue,no-write-workqueue/g' /etc/default/limine

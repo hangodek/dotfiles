@@ -154,12 +154,6 @@ done
 if [[ -r "$cpufreq_root/policy0/scaling_max_freq" ]]; then
   printf 'cpufreq_max\t%s\n' "$cpufreq_root/policy0/scaling_max_freq"
 fi
-if [[ -r "$cpufreq_root/policy0/scaling_governor" ]]; then
-  printf 'cpufreq_gov\t%s\n' "$cpufreq_root/policy0/scaling_governor"
-fi
-if [[ -r "$cpufreq_root/policy0/energy_performance_preference" ]]; then
-  printf 'cpufreq_epp\t%s\n' "$cpufreq_root/policy0/energy_performance_preference"
-fi
 
 # ---- Battery / AC Supply ----
 for psy in "$psy_root"/*; do
@@ -167,7 +161,6 @@ for psy in "$psy_root"/*; do
   ptype="$(read_trimmed "$psy/type" 2>/dev/null || true)"
   if [[ "$ptype" == "Battery" && -r "$psy/status" ]]; then
     printf 'bat_status\t%s\n' "$psy/status"
-    [[ -r "$psy/capacity" ]] && printf 'bat_capacity\t%s\n' "$psy/capacity"
     [[ -r "$psy/power_now" ]] && printf 'bat_power\t%s\n' "$psy/power_now"
     [[ -r "$psy/voltage_now" ]] && printf 'bat_voltage\t%s\n' "$psy/voltage_now"
     [[ -r "$psy/current_now" ]] && printf 'bat_current\t%s\n' "$psy/current_now"

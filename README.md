@@ -28,8 +28,9 @@ bash ~/dotfiles/tests/run-all-tests.sh
 - **`han.break`**: Two-tier eye/recovery break timer (`20m/25s` and `50m/10m`) in `centerBegin` with Wayland `IdleMonitor` pause/reset, MPRIS pause, and prayer coordination.
 - **`han.fullwidth`**: Top-bar indicator in `centerBegin` shown whenever the active window is maximized (`Super + E`).
 - **`han.idle-suspend`**: Headless `service` plugin that runs `systemctl suspend` after 20 minutes idle on battery (`batteryTimeoutSeconds: 1200`, off on AC via `acTimeoutSeconds: 0` in `shell.json`) while respecting `stay-awake`, `suspend-off`, and Wayland/`ScreenSaver` idle inhibitors.
+- **`han.power-control`**: Aligned navbar fan & TDP controller in `right` displaying live fan speed (`0%`..`100%` in custom/manual modes, `Auto` in EC auto) with 4 custom-curve presets (`Silent`/`Cool`/`Studio`/`Max`), manual `Cool`/`Quiet`/`Manual`/`Custom` modes (`55°->0%, 56°->30%, 68°->60%, 80°->100%` hysteresis curve), `power-profiles-daemon` (`System Profile`), Panasonic EC (`eco`/`perf`), and Intel RAPL `PL1`/`PL2` Watt sliders (requires `panafanpwr` and `sudo bash ~/dotfiles/system/apply-system-tuning.sh` for passwordless `han-power-ctl` Watt writes).
 - **`han.spotify`**: Chrome Spotify Web controller in `centerBegin` + MV3 extension (`config/chrome/spotify-bridge/`) + Native Messaging host (`han-spotify-bridge-host`) keeping `open.spotify.com` in `special:spotify`.
-- **`han.system-monitor`**: Collapsible CPU, RAM, Intel `xe`/AMD GPU, temperature, battery wattage, ZRAM, network, and disk monitor panel in `right`.
+- **`han.system-monitor`**: Collapsible CPU, RAM, Intel `xe`/AMD GPU, temperature, battery wattage, ZRAM, network, and disk monitor panel in `right` (power profile switching lives solely in `han.power-control`).
 
 ### Desktop, Browser, Audio & CLI (`config/` & `local/bin/`)
 
@@ -51,7 +52,7 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 | **`balanced`** | `powersave`, Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `kyber` (bat) / `none` (AC), `pm_qos=15000`, `default` | `power_save off`, `power_save=10` |
 | **`performance`** | `powersave` (HWP active), Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `none` + `pm_qos=0` + `performance` (AC) | `power_save off`, `power_save=10` |
 
-- **Panasonic CF-FV1 Fan & Thermals**: Installs `acpi_call-dkms` + `panafanpwr` (AUR) with `platform_id_override = CFSV1-2`, drops `--adaptive` on `thermald` (`20-panasonic-no-adaptive.conf`), moves `panafanpwrd-ppd.service` to `graphical.target`, and restarts `panafanpwrd.socket` cleanly.
+- **Panasonic CF-FV1 Fan & Thermals**: Installs `acpi_call-dkms` + `panafanpwr` (AUR) with `fan_profile = cool` defaults for `balanced`/`power-saver` (`panafanpwrd.conf`), drops `--adaptive` on `thermald` (`20-panasonic-no-adaptive.conf`), moves `panafanpwrd-ppd.service` to `graphical.target`, restarts `panafanpwrd.socket` cleanly, and installs `han-power-ctl` + `99-han-power-ctl` (`%wheel` NOPASSWD) for custom RAPL PL1/PL2 Watt control from `han.power-control`.
 - **Lid Suspend & Scheduler Hygiene**: Disables `ananicy-cpp` (avoids priority conflicts and `SCHED_IDLE` daemon throttling under `BORE`) and overrides `HandleLidSwitchExternalPower=suspend` when undocked (`99-lid-suspend-override.conf`).
 
 ---
@@ -78,6 +79,10 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 | `omarchy-shell -q han.break pause30` / `resume` / `reset` | Pause 30m, resume, or reset break timers |
 | `omarchy-shell -q han.agy-accounts next` / `refresh` | Switch Antigravity account or refresh quota |
 | `omarchy-shell -q han.system-monitor cycleMode` | Cycle system monitor bar display mode |
+| `omarchy-shell -q han.power-control toggle` | Open or close the fan & TDP control panel |
+| `omarchy-shell -q han.power-control setPreset <silent\|cool\|studio\|max>` | Apply a combined preset (profile, EC, TDP, custom curve) |
+| `omarchy-shell -q han.power-control setFanMode <cool\|quiet\|manual\|custom>` | Switch EC auto or custom/manual fan mode |
+| `omarchy-shell -q han.power-control setFanSpeed <0..100>` | Pin manual fan speed (`0` releases to Auto) |
 | `omarchy-shell han.idle-suspend status` | Show battery/AC idle auto-suspend state |
 
 ---
@@ -105,6 +110,7 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 │   │       ├── han.break/
 │   │       ├── han.fullwidth/
 │   │       ├── han.idle-suspend/
+│   │       ├── han.power-control/
 │   │       ├── han.spotify/
 │   │       └── han.system-monitor/
 │   ├── chrome/              # chrome-flags.conf + spotify-bridge/
@@ -117,6 +123,6 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 ├── local/bin/               # agyd, oc, oca, omarchy-download, han-spotify-bridge-{host,install}
 └── system/
     ├── apply-system-tuning.sh
-    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, udev, NetworkManager, systemd, panafanpwrd.conf
-    └── usr/local/bin/       # han-power-tuning, han-power-profile-watcher
+    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, panafanpwrd.conf
+    └── usr/local/bin/       # han-power-ctl, han-power-tuning, han-power-profile-watcher
 ```
