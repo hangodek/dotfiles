@@ -96,7 +96,8 @@
           "id": "omarchy.agents"
         },
         {
-          "id": "han.agy-accounts"
+          "id": "han.agy-accounts",
+          "showLabel": false
         },
         {
           "id": "omarchy.bluetooth"

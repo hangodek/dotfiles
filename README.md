@@ -35,7 +35,7 @@ bash ~/dotfiles/tests/run-all-tests.sh
 ### Desktop, Browser, Audio & CLI (`config/` & `local/bin/`)
 
 - **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, and `Super + E` / resize bindings.
-- **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects auto-switching between `Panasonic CF-FV1 MaxxAudio` (laptop speaker) and `Neutral` (headphones/external). Requires `easyeffects`, `lsp-plugins-lv2`, and `calf`.
+- **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks. Requires `easyeffects` and `lsp-plugins-lv2`.
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
 - **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `agyd`, `oc`, and `oca`.
 
@@ -114,7 +114,7 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 │   │       ├── han.spotify/
 │   │       └── han.system-monitor/
 │   ├── chrome/              # chrome-flags.conf + spotify-bridge/
-│   ├── easyeffects/         # speaker MaxxAudio + Neutral fallback presets
+│   ├── easyeffects/         # Laptop output preset, Dolby Atmos .irs convolver, and speaker autoload
 │   ├── systemd/user/        # easyeffects.service
 │   ├── foot/foot.ini
 │   ├── bash/aliases.sh

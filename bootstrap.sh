@@ -58,13 +58,20 @@ if [[ -d "$DOTFILES/config/omarchy/plugins" ]]; then
 fi
 
 if [[ -d "$DOTFILES/config/easyeffects" ]]; then
-  echo "--> Linking EasyEffects speaker presets and autoload profiles..."
-  mkdir -p "$TARGET_HOME/.local/share/easyeffects/output" "$TARGET_HOME/.local/share/easyeffects/autoload/output"
+  echo "--> Linking EasyEffects presets, IRS kernels, and autoload profiles..."
+  mkdir -p "$TARGET_HOME/.local/share/easyeffects/output" "$TARGET_HOME/.local/share/easyeffects/irs" "$TARGET_HOME/.local/share/easyeffects/autoload/output"
   for f in "$DOTFILES/config/easyeffects/output/"*.json; do
     if [[ -f $f ]]; then
       base=$(basename "$f")
       link_with_backup "$f" "$TARGET_HOME/.local/share/easyeffects/output/$base"
       echo "    linked easyeffects/output/$base"
+    fi
+  done
+  for f in "$DOTFILES/config/easyeffects/irs/"*.irs; do
+    if [[ -f $f ]]; then
+      base=$(basename "$f")
+      link_with_backup "$f" "$TARGET_HOME/.local/share/easyeffects/irs/$base"
+      echo "    linked easyeffects/irs/$base"
     fi
   done
   for f in "$DOTFILES/config/easyeffects/autoload/output/"*.json; do
@@ -83,13 +90,14 @@ cp = configparser.RawConfigParser()
 cp.optionxform = str
 if rc.exists():
     cp.read(rc)
-for sec in ("Window", "EffectsPipelines"):
+for sec in ("Window", "EffectsPipelines", "Presets"):
     if not cp.has_section(sec):
         cp.add_section(sec)
 cp.set("Window", "enableServiceMode", "true")
 cp.set("Window", "noWindowAfterStarting", "true")
 cp.set("Window", "outputAutoloadingUsesFallback", "true")
-cp.set("Window", "outputAutoloadingFallbackPreset", "Neutral")
+cp.set("Window", "outputAutoloadingFallbackPreset", "Laptop")
+cp.set("Presets", "lastLoadedOutputPreset", "Laptop")
 cp.set("EffectsPipelines", "ignoreSystemNotifications", "false")
 with rc.open("w") as f:
     cp.write(f, space_around_delimiters=False)

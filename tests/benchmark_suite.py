@@ -4,6 +4,7 @@ Verification Suite for Han's Omarchy 4.6+ Dotfiles.
 Checks symlinks, Hyprland runtime config errors, and absence of legacy overrides.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -32,6 +33,12 @@ def main():
         ("config/git/config", ".config/git/config"),
         ("config/bash/aliases.sh", ".bash_aliases"),
         ("config/systemd/user/easyeffects.service", ".config/systemd/user/easyeffects.service"),
+        ("config/easyeffects/output/Laptop.json", ".local/share/easyeffects/output/Laptop.json"),
+        ("config/easyeffects/irs/Dolby ATMOS ((128K MP3)) 1.Default.irs", ".local/share/easyeffects/irs/Dolby ATMOS ((128K MP3)) 1.Default.irs"),
+        (
+            "config/easyeffects/autoload/output/alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink:Speaker.json",
+            ".local/share/easyeffects/autoload/output/alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink:Speaker.json",
+        ),
         ("local/bin/omarchy-download", ".local/bin/omarchy-download"),
         ("local/bin/han-spotify-bridge-host", ".local/bin/han-spotify-bridge-host"),
         ("local/bin/han-spotify-bridge-install", ".local/bin/han-spotify-bridge-install"),
@@ -155,6 +162,22 @@ def main():
         print(f"{PASS} han.power-control discovery tests")
     else:
         print(f"{FAIL} han.power-control discovery tests:\n{pc_sh.stdout}{pc_sh.stderr}")
+        failures += 1
+
+    # Verify EasyEffects Laptop preset references an IRS kernel bundled in config/easyeffects/irs/.
+    laptop_preset_path = os.path.join(DOTFILES, "config/easyeffects/output/Laptop.json")
+    try:
+        with open(laptop_preset_path, "r", encoding="utf-8") as fh:
+            preset_data = json.load(fh)
+        kernel_name = preset_data["output"]["convolver#0"]["kernel-name"]
+        kernel_file = os.path.join(DOTFILES, "config/easyeffects/irs", f"{kernel_name}.irs")
+        if os.path.isfile(kernel_file) and os.path.getsize(kernel_file) > 0:
+            print(f"{PASS} easyeffects Laptop convolver kernel: {kernel_name}")
+        else:
+            print(f"{FAIL} easyeffects missing convolver kernel file: {kernel_file}")
+            failures += 1
+    except Exception as exc:
+        print(f"{FAIL} easyeffects Laptop.json check failed: {exc}")
         failures += 1
 
     sys.exit(1 if failures else 0)

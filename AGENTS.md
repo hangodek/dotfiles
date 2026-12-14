@@ -75,8 +75,9 @@
 │   │   ├── chrome-flags.conf    # Wayland GPU flags & spotify-bridge extension loader
 │   │   └── spotify-bridge/      # MV3 Chrome extension scoped to open.spotify.com
 │   ├── easyeffects/
-│   │   ├── autoload/output/     # Speaker-only autoload mapping
-│   │   └── output/              # Panasonic CF-FV1 MaxxAudio and Neutral fallback presets
+│   │   ├── irs/                 # Dolby ATMOS ((128K MP3)) 1.Default.irs convolver impulse response
+│   │   ├── autoload/output/     # Speaker autoload mapping to Laptop preset
+│   │   └── output/              # Laptop output preset (fallback + speaker default)
 │   ├── systemd/user/
 │   │   └── easyeffects.service  # Graphical-session EasyEffects background service
 │   ├── foot/
