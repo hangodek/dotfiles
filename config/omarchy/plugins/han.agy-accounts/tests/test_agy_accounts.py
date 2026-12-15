@@ -26,18 +26,24 @@ def make_jwt(email: str) -> str:
     return f"{header}.{payload}.sig"
 
 
-def make_cred(email: str, tier: str = "PRO", token_secret: str = "secret-tok") -> str:
-    return json.dumps({
+def make_cred(email: str, tier: str = "PRO", token_secret: str = "secret-tok", unified: bool = False) -> str:
+    payload = {
         "auth_method": "consumer",
-        "id_token": make_jwt(email),
         "id_token_email": email,
-        "user_tier": tier,
         "token": {
             "access_token": f"access-{token_secret}",
             "refresh_token": f"refresh-{token_secret}",
             "expiry": "2027-01-01T00:00:00Z",
         },
-    })
+    }
+    if unified:
+        payload["unified"] = True
+        if tier:
+            payload["tier_display_name"] = tier
+    else:
+        payload["id_token"] = make_jwt(email)
+        payload["user_tier"] = tier
+    return json.dumps(payload)
 
 
 class FakeKeyring:
@@ -798,6 +804,86 @@ class TestAgyAccounts(unittest.TestCase):
         self.assertEqual(res_abort.returncode, 0)
         self.assertFalse(out_abort.exists())
         self.assertFalse(gate_abort.exists())
+
+    def test_unified_credential_snapshot_switch_and_add_flow(self) -> None:
+        legacy_cred = make_cred("legacy@example.com", tier="FREE", token_secret="leg")
+        unified_cred = make_cred(
+            "pro@example.com",
+            tier="Google AI Pro · Trial",
+            token_secret="uni",
+            unified=True,
+        )
+
+        # Simulate agy 1.5.31 storing unified login alongside an older legacy keyring entry.
+        self.keyring.store("leg", {"service": "gemini", "username": "antigravity"}, legacy_cred)
+        self.keyring.store("uni", {"service": "gemini", "username": "antigravity-unified"}, unified_cred)
+        agy_accounts.agy_unified_session_file().parent.mkdir(parents=True, exist_ok=True)
+        agy_accounts.agy_unified_session_file().write_text("", encoding="utf-8")
+
+        code, out = self._run_cmd(["status"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["activeEmail"], "pro@example.com")
+        self.assertEqual(out["accounts"][0]["tier"], "Pro")
+        self.assertEqual(
+            self.keyring.lookup({"service": "han.agy-accounts", "account": "pro@example.com"}),
+            unified_cred,
+        )
+
+        # Save legacy account in vault too, then switch unified -> legacy -> unified.
+        self.keyring.store("v-leg", {"service": "han.agy-accounts", "account": "legacy@example.com"}, legacy_cred)
+        state = agy_accounts.load_state()
+        agy_accounts.upsert_account(state, "legacy@example.com", tier="Free", mark_used=False)
+        agy_accounts.save_state(state)
+
+        code, out = self._run_cmd(["switch", "legacy@example.com", "--no-auto-resume"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["activeEmail"], "legacy@example.com")
+        self.assertEqual(self.keyring.lookup({"service": "gemini", "username": "antigravity"}), legacy_cred)
+        self.assertIsNone(self.keyring.lookup({"service": "gemini", "username": "antigravity-unified"}))
+        self.assertFalse(agy_accounts.agy_unified_session_file().exists())
+
+        code, out = self._run_cmd(["switch", "pro@example.com", "--no-auto-resume"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["activeEmail"], "pro@example.com")
+        self.assertEqual(
+            self.keyring.lookup({"service": "gemini", "username": "antigravity-unified"}),
+            unified_cred,
+        )
+        self.assertIsNone(self.keyring.lookup({"service": "gemini", "username": "antigravity"}))
+        self.assertTrue(agy_accounts.agy_unified_session_file().exists())
+
+        # add-flow writing to antigravity-unified saves the new account; failure restores unified slot.
+        third_cred = make_cred("third@example.com", tier="Google AI Ultra", token_secret="tri", unified=True)
+
+        def fake_unified_login(*_args, **_kwargs):
+            self.keyring.store("uni2", {"service": "gemini", "username": "antigravity-unified"}, third_cred)
+            agy_accounts.agy_unified_session_file().write_text("", encoding="utf-8")
+            return mock.Mock(returncode=0)
+
+        with mock.patch("shutil.which", return_value="/usr/bin/agy"), \
+             mock.patch("subprocess.run", side_effect=fake_unified_login), \
+             redirect_stdout(io.StringIO()):
+            rc = agy_accounts.run_login_flow()
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            self.keyring.lookup({"service": "han.agy-accounts", "account": "third@example.com"}),
+            third_cred,
+        )
+
+        # Failed login (e.g. ineligible) restores previous unified account cleanly.
+        def fake_failed_login(*_args, **_kwargs):
+            return mock.Mock(returncode=1)
+
+        with mock.patch("shutil.which", return_value="/usr/bin/agy"), \
+             mock.patch("subprocess.run", side_effect=fake_failed_login), \
+             redirect_stdout(io.StringIO()):
+            rc_fail = agy_accounts.run_login_flow()
+        self.assertEqual(rc_fail, 1)
+        self.assertEqual(
+            self.keyring.lookup({"service": "gemini", "username": "antigravity-unified"}),
+            third_cred,
+        )
+        self.assertTrue(agy_accounts.agy_unified_session_file().exists())
 
 
 if __name__ == "__main__":

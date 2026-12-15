@@ -27,6 +27,8 @@ from typing import Any
 ACTIVE_SERVICE = "gemini"
 ACTIVE_USERNAME = "antigravity"
 ACTIVE_KEYRING_LABEL = "Password for 'antigravity' on 'gemini'"
+UNIFIED_USERNAME = "antigravity-unified"
+UNIFIED_KEYRING_LABEL = "Password for 'antigravity-unified' on 'gemini'"
 
 VAULT_SERVICE = "han.agy-accounts"
 MAX_ACCOUNTS = 50
@@ -135,6 +137,10 @@ def agy_dir() -> Path:
     return Path(os.environ.get("AGY_DIR") or (Path.home() / ".gemini" / "antigravity-cli"))
 
 
+def agy_unified_session_file() -> Path:
+    return agy_dir().parent / "antigravity-unified-session"
+
+
 def agy_fallback_token_file() -> Path:
     return agy_dir() / "antigravity-oauth-token"
 
@@ -218,8 +224,16 @@ def parse_credential_metadata(raw_json: str) -> dict[str, str] | None:
 
     return {
         "email": email,
-        "tier": normalize_tier(data.get("user_tier")),
+        "tier": normalize_tier(data.get("user_tier") or data.get("tier_display_name")),
     }
+
+
+def is_unified_credential(raw_json: str) -> bool:
+    try:
+        data = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(data, dict) and data.get("unified") is True
 
 
 def valid_iso_time(value: Any) -> str:
@@ -295,10 +309,16 @@ def secret_clear(attributes: dict[str, str]) -> None:
 
 def read_active_credential() -> tuple[str | None, bool]:
     """Return (raw_json_or_none, keyring_available)."""
+    usernames = (
+        (UNIFIED_USERNAME, ACTIVE_USERNAME)
+        if agy_unified_session_file().exists()
+        else (ACTIVE_USERNAME, UNIFIED_USERNAME)
+    )
     try:
-        raw = secret_lookup({"service": ACTIVE_SERVICE, "username": ACTIVE_USERNAME})
-        if raw and raw.strip():
-            return raw, True
+        for username in usernames:
+            raw = secret_lookup({"service": ACTIVE_SERVICE, "username": username})
+            if raw and raw.strip():
+                return raw, True
         keyring_ok = True
     except KeyringError:
         keyring_ok = False
@@ -316,26 +336,38 @@ def read_active_credential() -> tuple[str | None, bool]:
 
 
 def write_active_credential(raw_json: str) -> None:
-    secret_store(
-        ACTIVE_KEYRING_LABEL,
-        {"service": ACTIVE_SERVICE, "username": ACTIVE_USERNAME},
-        raw_json,
-    )
+    if is_unified_credential(raw_json):
+        secret_store(
+            UNIFIED_KEYRING_LABEL,
+            {"service": ACTIVE_SERVICE, "username": UNIFIED_USERNAME},
+            raw_json,
+        )
+        secret_clear({"service": ACTIVE_SERVICE, "username": ACTIVE_USERNAME})
+        atomic_write_private(agy_unified_session_file(), "", dir_mode=None)
+    else:
+        secret_store(
+            ACTIVE_KEYRING_LABEL,
+            {"service": ACTIVE_SERVICE, "username": ACTIVE_USERNAME},
+            raw_json,
+        )
+        secret_clear({"service": ACTIVE_SERVICE, "username": UNIFIED_USERNAME})
+        agy_unified_session_file().unlink(missing_ok=True)
     fallback = agy_fallback_token_file()
     if fallback.is_file():
         atomic_write_private(fallback, raw_json)
 
 
 def clear_active_credential() -> None:
-    try:
-        secret_clear({"service": ACTIVE_SERVICE, "username": ACTIVE_USERNAME})
-    except KeyringError:
-        # Still clear fallback file if present, then re-raise.
-        fallback = agy_fallback_token_file()
-        if fallback.exists():
-            fallback.unlink(missing_ok=True)
-        raise
+    err: KeyringError | None = None
+    for username in (UNIFIED_USERNAME, ACTIVE_USERNAME):
+        try:
+            secret_clear({"service": ACTIVE_SERVICE, "username": username})
+        except KeyringError as exc:
+            err = exc
+    agy_unified_session_file().unlink(missing_ok=True)
     agy_fallback_token_file().unlink(missing_ok=True)
+    if err is not None:
+        raise err
 
 
 def read_vault_credential(email: str) -> str | None:
@@ -354,9 +386,10 @@ def clear_vault_credential(email: str) -> None:
     secret_clear({"service": VAULT_SERVICE, "account": email})
 
 
-def atomic_write_private(path: Path, text: str) -> None:
+def atomic_write_private(path: Path, text: str, dir_mode: int | None = 0o700) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    if dir_mode is not None:
+        os.chmod(path.parent, dir_mode)
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
     try:
         os.fchmod(fd, 0o600)
@@ -1672,6 +1705,11 @@ def run_login_flow(target_email: str = "") -> int:
             print("\nSign-in did not complete, and restoring the previous account failed.", file=sys.stderr)
     else:
         print("\nSign-in did not complete.")
+    if sys.stdin.isatty() and sys.stdout.isatty() and login_exit != 130:
+        try:
+            input("\nPress Enter to close...")
+        except (EOFError, KeyboardInterrupt):
+            pass
     return 1 if login_exit == 0 else login_exit
 
 
