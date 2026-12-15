@@ -54,6 +54,7 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 
 - **Panasonic CF-FV1 Fan & Thermals**: Installs `acpi_call-dkms` + `panafanpwr` (AUR) with `fan_profile = cool` defaults for `balanced`/`power-saver` (`panafanpwrd.conf`), drops `--adaptive` on `thermald` (`20-panasonic-no-adaptive.conf`), moves `panafanpwrd-ppd.service` to `graphical.target`, restarts `panafanpwrd.socket` cleanly, and installs `han-power-ctl` + `99-han-power-ctl` (`%wheel` NOPASSWD) for custom RAPL PL1/PL2 Watt control from `han.power-control`.
 - **Lid Suspend & Scheduler Hygiene**: Disables `ananicy-cpp` (avoids priority conflicts and `SCHED_IDLE` daemon throttling under `BORE`) and overrides `HandleLidSwitchExternalPower=suspend` when undocked (`99-lid-suspend-override.conf`).
+- **Pacman Mirror Sync**: When CachyOS repositories are configured in `/etc/pacman.conf`, installs `/etc/pacman.d/mirrorlist` pointing to `mirror.omarchy.org` (with `geo.mirror.pkgbuild.com` fallback) so `core`, `extra`, and `multilib` stay synchronized with rolling CachyOS libraries.
 
 ---
 
@@ -123,6 +124,6 @@ Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
 ├── local/bin/               # agyd, oc, oca, omarchy-download, han-spotify-bridge-{host,install}
 └── system/
     ├── apply-system-tuning.sh
-    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, panafanpwrd.conf
+    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, pacman.d, panafanpwrd.conf
     └── usr/local/bin/       # han-power-ctl, han-power-tuning, han-power-profile-watcher
 ```

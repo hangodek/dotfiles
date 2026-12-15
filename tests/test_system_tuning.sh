@@ -9,6 +9,7 @@ UNIT="$DOTFILES/system/etc/systemd/system/han-power-profile-watcher.service"
 THERMALD_DROPIN="$DOTFILES/system/etc/systemd/system/thermald.service.d/20-panasonic-no-adaptive.conf"
 ACPI_LOAD="$DOTFILES/system/etc/modules-load.d/acpi_call.conf"
 PANAFAN_CONF="$DOTFILES/system/etc/panafanpwrd.conf"
+MIRRORLIST="$DOTFILES/system/etc/pacman.d/mirrorlist"
 APPLY_SCRIPT="$DOTFILES/system/apply-system-tuning.sh"
 
 assert_eq() {
@@ -61,6 +62,11 @@ grep -q 'graphical\.target\.wants/panafanpwrd-ppd\.service' "$APPLY_SCRIPT"
 grep -q 'systemctl restart panafanpwrd\.socket' "$APPLY_SCRIPT"
 grep -q 'systemctl disable --now ananicy-cpp\.service' "$APPLY_SCRIPT"
 ! grep -q 'systemctl enable --now ananicy-cpp\.service' "$APPLY_SCRIPT"
+grep -Fxq 'Server = https://mirror.omarchy.org/$repo/os/$arch' "$MIRRORLIST"
+grep -Fxq 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' "$MIRRORLIST"
+! grep -q 'stable-mirror\.omarchy\.org' "$MIRRORLIST"
+grep -q 'grep -Eq .*\\\[cachyos' "$APPLY_SCRIPT"
+grep -q 'etc/pacman\.d/mirrorlist.*/etc/pacman\.d/mirrorlist' "$APPLY_SCRIPT"
 
 # 3. Verify han-power-tuning against mock sysfs fixtures without host D-Bus.
 TMP_ROOT="$(mktemp -d)"

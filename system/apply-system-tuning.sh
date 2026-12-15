@@ -102,6 +102,9 @@ if command -v visudo >/dev/null 2>&1; then
   visudo -cf "$SCRIPT_DIR/etc/sudoers.d/99-han-power-ctl"
 fi
 install -Dm440 "$SCRIPT_DIR/etc/sudoers.d/99-han-power-ctl" /etc/sudoers.d/99-han-power-ctl
+if [[ -f /etc/pacman.conf ]] && grep -Eq '^\[cachyos' /etc/pacman.conf; then
+  install -Dm644 "$SCRIPT_DIR/etc/pacman.d/mirrorlist" /etc/pacman.d/mirrorlist
+fi
 
 if [[ -f /etc/default/limine ]] && grep -q 'no-read-workqueue' /etc/default/limine && ! grep -q 'no-write-workqueue' /etc/default/limine; then
   sed -i 's/no-read-workqueue/no-read-workqueue,no-write-workqueue/g' /etc/default/limine

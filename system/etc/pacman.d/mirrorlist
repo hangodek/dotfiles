@@ -1,0 +1,3 @@
+# Keep Arch core/extra/multilib synced with CachyOS rolling repositories (e.g. libffi / lib32-libffi).
+Server = https://mirror.omarchy.org/$repo/os/$arch
+Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch
