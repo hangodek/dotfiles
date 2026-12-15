@@ -124,10 +124,20 @@ if systemctl is-enabled --quiet ananicy-cpp.service 2>/dev/null || systemctl is-
   systemctl disable --now ananicy-cpp.service
 fi
 
+install_panasonic_fn_lock() {
+  if ! command -v keyd >/dev/null 2>&1; then
+    pacman -S --needed --noconfirm keyd
+  fi
+  install -Dm644 "$SCRIPT_DIR/etc/keyd/default.conf" /etc/keyd/default.conf
+  systemctl enable keyd.service
+  systemctl restart keyd.service
+}
+
 sys_vendor=""
 [[ -r /sys/class/dmi/id/sys_vendor ]] && sys_vendor=$(</sys/class/dmi/id/sys_vendor)
 if [[ "$sys_vendor" == "Panasonic Corporation" ]]; then
   install_panasonic_fan_control
+  install_panasonic_fn_lock
 fi
 
 if (( needs_limine_update == 1 )) && command -v limine-update &>/dev/null; then

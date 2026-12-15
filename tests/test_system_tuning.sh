@@ -10,6 +10,7 @@ THERMALD_DROPIN="$DOTFILES/system/etc/systemd/system/thermald.service.d/20-panas
 ACPI_LOAD="$DOTFILES/system/etc/modules-load.d/acpi_call.conf"
 PANAFAN_CONF="$DOTFILES/system/etc/panafanpwrd.conf"
 MIRRORLIST="$DOTFILES/system/etc/pacman.d/mirrorlist"
+KEYD_CONF="$DOTFILES/system/etc/keyd/default.conf"
 APPLY_SCRIPT="$DOTFILES/system/apply-system-tuning.sh"
 
 assert_eq() {
@@ -28,6 +29,9 @@ done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_t
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$CTL"
 if command -v visudo >/dev/null 2>&1; then
   visudo -cf "$SUDOERS_CTL" >/dev/null
+fi
+if command -v keyd >/dev/null 2>&1; then
+  keyd check "$KEYD_CONF" >/dev/null
 fi
 
 # 2. Verify static unit/config invariants.
@@ -67,6 +71,14 @@ grep -Fxq 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' "$MIRRORLIST
 ! grep -q 'stable-mirror\.omarchy\.org' "$MIRRORLIST"
 grep -q 'grep -Eq .*\\\[cachyos' "$APPLY_SCRIPT"
 grep -q 'etc/pacman\.d/mirrorlist.*/etc/pacman\.d/mirrorlist' "$APPLY_SCRIPT"
+grep -qx '0001:0001' "$KEYD_CONF"
+grep -qx '0000:0006' "$KEYD_CONF"
+grep -qx 'f1 = brightnessdown' "$KEYD_CONF"
+grep -qx 'f1 = C-f1' "$KEYD_CONF"
+grep -qx 'f4 = A-f4' "$KEYD_CONF"
+grep -qx 'f1 = C-A-f1' "$KEYD_CONF"
+grep -q 'install_panasonic_fn_lock' "$APPLY_SCRIPT"
+grep -q 'etc/keyd/default\.conf.*/etc/keyd/default\.conf' "$APPLY_SCRIPT"
 
 # 3. Verify han-power-tuning against mock sysfs fixtures without host D-Bus.
 TMP_ROOT="$(mktemp -d)"
