@@ -201,6 +201,78 @@ PY
   fi
 }
 
+install_gaming_and_compat_packages() {
+  if [[ "${HAN_SKIP_GAMING_PACKAGES:-0}" == "1" ]]; then
+    return 0
+  fi
+
+  echo "--> Installing Steam, Lutris, Wine-Staging, ProtonPlus, gaming tools, and Bottles..."
+
+  # Install lib32 Vulkan drivers first so pacman --noconfirm does not satisfy
+  # Steam/umu-launcher's virtual lib32-vulkan-driver dependency with lib32-nvidia-utils.
+  local gpu_pkgs=()
+  if lspci | grep -qiE "(VGA|Display).*Intel"; then
+    gpu_pkgs+=(vulkan-intel lib32-vulkan-intel)
+  fi
+  if lspci | grep -qiE "(VGA|Display).*AMD"; then
+    gpu_pkgs+=(vulkan-radeon lib32-vulkan-radeon)
+  fi
+  if pacman -Q nvidia-580xx-utils >/dev/null 2>&1; then
+    gpu_pkgs+=(lib32-nvidia-580xx-utils nvidia-prime)
+  elif pacman -Q nvidia-utils >/dev/null 2>&1; then
+    gpu_pkgs+=(lib32-nvidia-utils nvidia-prime)
+  fi
+  if (( ${#gpu_pkgs[@]} > 0 )) && ! pacman -Q "${gpu_pkgs[@]}" >/dev/null 2>&1; then
+    pacman -S --needed --noconfirm "${gpu_pkgs[@]}"
+  fi
+
+  local gaming_pkgs=(
+    steam
+    steam-devices
+    lutris
+    umu-launcher
+    python-protobuf
+    wine-staging
+    wine-mono
+    wine-gecko
+    winetricks
+    protonplus
+    mangohud
+    lib32-mangohud
+    gamemode
+    lib32-gamemode
+    gamescope
+    flatpak
+  )
+  if ! pacman -Q "${gaming_pkgs[@]}" >/dev/null 2>&1; then
+    pacman -S --needed --noconfirm "${gaming_pkgs[@]}"
+  fi
+
+  # Lutris ships with `#!/usr/bin/env python3`, which resolves to mise's Python and
+  # fails to import the lutris module. Pin the shebang to the system Python.
+  if [[ -f /usr/bin/lutris ]]; then
+    sed -i '/env python3/ c\#!/bin/python3' /usr/bin/lutris
+  fi
+
+  if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && id "$SUDO_USER" >/dev/null 2>&1; then
+    if getent group gamemode >/dev/null 2>&1 && ! id -nG "$SUDO_USER" | grep -qw gamemode; then
+      usermod -aG gamemode "$SUDO_USER"
+    fi
+  fi
+
+  if command -v flatpak >/dev/null 2>&1; then
+    flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo >/dev/null 2>&1 || true
+    if ! flatpak info com.usebottles.bottles >/dev/null 2>&1; then
+      flatpak install -y --noninteractive flathub com.usebottles.bottles || \
+        echo "    Warning: Failed to install Bottles Flatpak (run: flatpak install flathub com.usebottles.bottles)."
+    fi
+  fi
+
+  if ! command -v concat >/dev/null 2>&1 && ! pacman -Q concat-bin >/dev/null 2>&1 && ! pacman -Q concat >/dev/null 2>&1; then
+    install_aur_package concat-bin
+  fi
+}
+
 if [[ "${HAN_APPLY_LIB_ONLY:-0}" == "1" ]]; then
   return 0 2>/dev/null || exit 0
 fi
@@ -209,6 +281,22 @@ if (( EUID != 0 )); then
   echo "Please run as root: sudo bash $0" >&2
   exit 1
 fi
+
+install_aur_package() {
+  local pkg=$1
+  local build_user="${SUDO_USER:-}"
+  if [[ -z "$build_user" || "$build_user" == "root" ]]; then
+    echo "Run via sudo from a non-root user to build $pkg from AUR." >&2
+    exit 1
+  fi
+  _aur_tmpdir=$(mktemp -d)
+  chown "$build_user:" "$_aur_tmpdir"
+  sudo -u "$build_user" git clone --depth 1 "https://aur.archlinux.org/${pkg}.git" "$_aur_tmpdir/$pkg"
+  (cd "$_aur_tmpdir/$pkg" && sudo -u "$build_user" makepkg -s --noconfirm)
+  pacman -U --needed --noconfirm "$_aur_tmpdir/$pkg"/*.pkg.tar*
+  rm -rf -- "$_aur_tmpdir"
+  _aur_tmpdir=""
+}
 
 install_boot_file() {
   local mode=$1 src=$2 dst=$3
@@ -249,18 +337,7 @@ install_panasonic_fan_control() {
   modprobe acpi_call
 
   if ! command -v panafanpwrd >/dev/null 2>&1; then
-    local build_user="${SUDO_USER:-}"
-    if [[ -z "$build_user" || "$build_user" == "root" ]]; then
-      echo "Run via sudo from a non-root user to build panafanpwr from AUR." >&2
-      exit 1
-    fi
-    _aur_tmpdir=$(mktemp -d)
-    chown "$build_user:" "$_aur_tmpdir"
-    sudo -u "$build_user" git clone --depth 1 https://aur.archlinux.org/panafanpwr.git "$_aur_tmpdir/panafanpwr"
-    (cd "$_aur_tmpdir/panafanpwr" && sudo -u "$build_user" makepkg -s --noconfirm)
-    pacman -U --needed --noconfirm "$_aur_tmpdir"/panafanpwr/*.pkg.tar*
-    rm -rf -- "$_aur_tmpdir"
-    _aur_tmpdir=""
+    install_aur_package panafanpwr
   fi
 
   if [[ ! -f /etc/panafanpwrd.conf ]] || ! grep -Eq '^[[:space:]]*\[platform\.CFSV1-2\.profile\.balanced\]' /etc/panafanpwrd.conf; then
@@ -310,6 +387,7 @@ if [[ -f /etc/default/limine ]] && grep -q 'no-read-workqueue' /etc/default/limi
 fi
 
 install_cachyos_repo_and_packages
+install_gaming_and_compat_packages
 
 if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]] && command -v easyeffects >/dev/null 2>&1; then
   su_uid=$(id -u "$SUDO_USER" 2>/dev/null || true)

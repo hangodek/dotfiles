@@ -13,8 +13,12 @@ bash ~/dotfiles/bootstrap.sh
 # User-space only (skip root system tuning, CachyOS repo/kernel, and packages)
 bash ~/dotfiles/bootstrap.sh --user-only
 
-# Or run system tuning standalone (CachyOS repo/kernel, LUKS, BBRv3, power-saver, Panasonic fan/keyd)
+# Or run system tuning standalone (CachyOS repo/kernel, LUKS, BBRv3, power-saver, Panasonic fan/keyd, gaming & Concat)
 sudo bash ~/dotfiles/system/apply-system-tuning.sh
+
+# Check or update user-space TuxBlox & GE-Proton manually
+han-gaming-setup --check
+han-gaming-setup --update
 
 # Verify symlinks, Hyprland config, plugins, and system tuning tests
 bash ~/dotfiles/tests/run-all-tests.sh
@@ -37,10 +41,14 @@ bash ~/dotfiles/tests/run-all-tests.sh
 
 ### Desktop, Browser, Audio & CLI (`config/` & `local/bin/`)
 
-- **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, and `Super + E` / resize bindings.
+- **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, Roblox Studio XWayland focus/blur rules, and `Super + E` / resize bindings.
 - **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks (`easyeffects` and `lsp-plugins-lv2` are installed automatically by `system/apply-system-tuning.sh`).
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
-- **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `agyd`, `oc`, and `oca`.
+- **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `han-gaming-setup` (TuxBlox + latest GE-Proton), `agyd`, `oc`, and `oca`.
+- **Gaming, Roblox Studio, Concat & Windows Compatibility (`local/bin/han-gaming-setup`, `hooks/post-update.d/`, `system/apply-system-tuning.sh`)**:
+  - **User-space (`bootstrap.sh`)**: `han-gaming-setup` restores **TuxBlox** (`~/.tuxblox`, Roblox Studio + Player) and latest **GE-Proton** (`~/.local/share/Steam/compatibilitytools.d/`), and links the `omarchy update` post-update hook (`han-apps-update`). Skip via `HAN_SKIP_GAMING_SETUP=1`.
+  - **System packages (`apply-system-tuning.sh`)**: Installs Intel/AMD/NVIDIA `lib32` Vulkan drivers before **Steam** (`steam`, `steam-devices`), **Lutris** (`lutris`, `umu-launcher`, `python-protobuf`, with shebang pinned to `#!/bin/python3`), **`wine-staging`** (`wine-mono`, `wine-gecko`, `winetricks`), **ProtonPlus**, **MangoHud** (`mangohud`, `lib32-mangohud`), **GameMode** (`gamemode`, `lib32-gamemode` + `gamemode` group), **Gamescope**, **Bottles** (`com.usebottles.bottles` via Flatpak/Flathub for sandboxed Windows apps), and **Concat** (`concat-bin` from AUR, Rust-powered local-first CapCut alternative video editor). Skip via `HAN_SKIP_GAMING_PACKAGES=1`.
+  - **Unified updates (`omarchy update`)**: Upgrades pacman and AUR packages (`concat-bin`, `steam`, `lutris`, `wine-staging`, etc.) and invokes `han-apps-update` to update TuxBlox, GE-Proton, Flatpak apps (Bottles), and preserve Lutris's `#!/bin/python3` shebang.
 
 ### System Power, Kernel & Hardware Tuning (`system/`)
 
@@ -109,6 +117,7 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   ├── omarchy/
 │   │   ├── shell.json
 │   │   ├── extensions/omarchy-menu.jsonc
+│   │   ├── hooks/post-update.d/han-apps-update
 │   │   └── plugins/
 │   │       ├── han.adzan/
 │   │       ├── han.agy-accounts/
@@ -125,7 +134,7 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   ├── bash/aliases.sh
 │   ├── starship.toml
 │   └── git/config
-├── local/bin/               # agyd, oc, oca, omarchy-download, han-spotify-bridge-{host,install}
+├── local/bin/               # agyd, han-gaming-setup, oc, oca, omarchy-download, han-spotify-bridge-{host,install}
 └── system/
     ├── apply-system-tuning.sh
     ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, pacman.d, keyd, panafanpwrd.conf

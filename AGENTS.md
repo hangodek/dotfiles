@@ -62,6 +62,9 @@
 │   │   ├── shell.json           # Omarchy 4.6 shell/bar/dock configuration
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
+│   │   ├── hooks/
+│   │   │   └── post-update.d/
+│   │   │       └── han-apps-update # Keeps TuxBlox, GE-Proton, Flatpak, and Lutris shebang updated on `omarchy update`
 │   │   └── plugins/
 │   │       ├── han.adzan/       # Prayer countdown, adzan audio, and blurred pre-adzan lock
 │   │       ├── han.agy-accounts/ # Antigravity (agy) account switcher & auto-resume plugin
@@ -90,6 +93,7 @@
 └── local/
     └── bin/
         ├── agyd                 # Auto-permission wrapper for Antigravity CLI
+        ├── han-gaming-setup     # User-space TuxBlox & latest GE-Proton installer/updater
         ├── han-spotify-bridge-host # Chrome Native Messaging host & Unix RPC socket bridge
         ├── han-spotify-bridge-install # CRX3 packager & Chrome Managed Policy installer
         ├── oc                   # OpenCode CLI runner

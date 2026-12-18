@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Invoked automatically by `omarchy update` (`omarchy-hook post-update`).
+# Keeps TuxBlox, GE-Proton, Flatpak apps (Bottles), and Lutris's shebang updated.
+
+set -euo pipefail
+
+if [[ -f /usr/bin/lutris ]] && grep -q 'env python3' /usr/bin/lutris 2>/dev/null; then
+  sudo -n sed -i '/env python3/ c\#!/bin/python3' /usr/bin/lutris || true
+fi
+
+if command -v flatpak >/dev/null 2>&1; then
+  flatpak update -y --noninteractive || true
+fi
+
+if command -v han-gaming-setup >/dev/null 2>&1; then
+  han-gaming-setup --update || true
+elif [[ -x "$HOME/.local/bin/han-gaming-setup" ]]; then
+  "$HOME/.local/bin/han-gaming-setup" --update || true
+fi

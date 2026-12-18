@@ -24,7 +24,7 @@ assert_eq() {
 # 1. Verify bash/python/sudoers syntax across system scripts and this test.
 while IFS= read -r script; do
   bash -n "$script"
-done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh" "$DOTFILES/bootstrap.sh")
+done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh" "$DOTFILES/bootstrap.sh" "$DOTFILES/local/bin/han-gaming-setup" "$DOTFILES/config/omarchy/hooks/post-update.d/han-apps-update")
 [[ -x "$CTL" ]]
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$CTL"
 if command -v visudo >/dev/null 2>&1; then
@@ -96,6 +96,21 @@ grep -q 'lsp-plugins-lv2' "$APPLY_SCRIPT"
 grep -q 'aria2' "$APPLY_SCRIPT"
 grep -q 'apply-system-tuning\.sh' "$DOTFILES/bootstrap.sh"
 grep -q 'HAN_SKIP_SYSTEM_TUNING' "$DOTFILES/bootstrap.sh"
+grep -q 'han-gaming-setup' "$DOTFILES/bootstrap.sh"
+grep -q 'HAN_SKIP_GAMING_SETUP' "$DOTFILES/bootstrap.sh"
+grep -q 'install_gaming_and_compat_packages' "$APPLY_SCRIPT"
+grep -q 'HAN_SKIP_GAMING_PACKAGES' "$APPLY_SCRIPT"
+grep -q 'lib32-vulkan-intel' "$APPLY_SCRIPT"
+grep -q 'wine-staging' "$APPLY_SCRIPT"
+grep -q 'umu-launcher' "$APPLY_SCRIPT"
+grep -q 'protonplus' "$APPLY_SCRIPT"
+grep -q 'com\.usebottles\.bottles' "$APPLY_SCRIPT"
+grep -q 'install_aur_package concat-bin' "$APPLY_SCRIPT"
+grep -q 'sed -i .*#!/bin/python3.*/usr/bin/lutris' "$APPLY_SCRIPT"
+grep -q 'tuxblox\.net/install\.sh' "$DOTFILES/local/bin/han-gaming-setup"
+grep -q 'proton-ge-custom' "$DOTFILES/local/bin/han-gaming-setup"
+grep -q 'han-gaming-setup --update' "$DOTFILES/config/omarchy/hooks/post-update.d/han-apps-update"
+grep -q 'flatpak update' "$DOTFILES/config/omarchy/hooks/post-update.d/han-apps-update"
 
 # 3. Verify han-power-tuning against mock sysfs fixtures without host D-Bus.
 TMP_ROOT="$(mktemp -d)"

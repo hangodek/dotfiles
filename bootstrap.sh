@@ -74,6 +74,24 @@ if [[ -d "$DOTFILES/config/omarchy/plugins" ]]; then
   done
 fi
 
+if [[ -d "$DOTFILES/config/omarchy/hooks" ]]; then
+  echo "--> Linking Omarchy hooks..."
+  for hook_dir in "$DOTFILES/config/omarchy/hooks/"*.d; do
+    if [[ -d $hook_dir ]]; then
+      hook_group=$(basename "$hook_dir")
+      mkdir -p "$TARGET_HOME/.config/omarchy/hooks/$hook_group"
+      for h in "$hook_dir/"*; do
+        if [[ -f $h ]]; then
+          base=$(basename "$h")
+          chmod +x "$h"
+          link_with_backup "$h" "$TARGET_HOME/.config/omarchy/hooks/$hook_group/$base"
+          echo "    linked omarchy/hooks/$hook_group/$base"
+        fi
+      done
+    fi
+  done
+fi
+
 if [[ -d "$DOTFILES/config/easyeffects" ]]; then
   echo "--> Linking EasyEffects presets, IRS kernels, and autoload profiles..."
   mkdir -p "$TARGET_HOME/.local/share/easyeffects/output" "$TARGET_HOME/.local/share/easyeffects/irs" "$TARGET_HOME/.local/share/easyeffects/autoload/output"
@@ -195,6 +213,17 @@ if [[ -x "$TARGET_HOME/.local/bin/han-spotify-bridge-install" && -d "$DOTFILES/c
     bridge_args+=(--no-sudo)
   fi
   "$TARGET_HOME/.local/bin/han-spotify-bridge-install" "${bridge_args[@]}"
+fi
+
+if [[ ${HAN_SKIP_GAMING_SETUP:-0} != "1" && -x "$TARGET_HOME/.local/bin/han-gaming-setup" ]]; then
+  echo "--> Setting up user-space gaming & Roblox Studio tools (TuxBlox, GE-Proton)..."
+  if (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    sudo -u "$SUDO_USER" HOME="$TARGET_HOME" "$TARGET_HOME/.local/bin/han-gaming-setup" || \
+      echo "    Warning: han-gaming-setup failed (run 'han-gaming-setup' manually once online)."
+  else
+    HOME="$TARGET_HOME" "$TARGET_HOME/.local/bin/han-gaming-setup" || \
+      echo "    Warning: han-gaming-setup failed (run 'han-gaming-setup' manually once online)."
+  fi
 fi
 
 if [[ ${HAN_SKIP_SYSTEM_TUNING:-0} != "1" && -f "$DOTFILES/system/apply-system-tuning.sh" ]]; then

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# User-space installer & updater for TuxBlox and GE-Proton.
+# Usage: han-gaming-setup [--update] [--check] [--channel <stable|canary|...>]
+
+set -euo pipefail
+
+UPDATE=0
+CHECK_ONLY=0
+CHANNEL="${TUXBLOX_CHANNEL:-stable}"
+
+while (( $# > 0 )); do
+  case "$1" in
+    --update)
+      UPDATE=1
+      shift
+      ;;
+    --check)
+      CHECK_ONLY=1
+      shift
+      ;;
+    --channel)
+      if (( $# < 2 )); then
+        echo "error: --channel requires an argument" >&2
+        exit 1
+      fi
+      CHANNEL="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $(basename "$0") [--update] [--check] [--channel <name>]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+TARGET_HOME="${HOME}"
+TUXBLOX_LAUNCHER="$TARGET_HOME/.tuxblox/TuxBloxLauncher"
+COMPAT_DIR="$TARGET_HOME/.local/share/Steam/compatibilitytools.d"
+
+has_ge_proton() {
+  compgen -G "$COMPAT_DIR/GE-Proton*" >/dev/null 2>&1
+}
+
+if (( CHECK_ONLY == 1 )); then
+  if [[ -x "$TUXBLOX_LAUNCHER" ]]; then
+    echo "TuxBlox: installed ($TUXBLOX_LAUNCHER)"
+  else
+    echo "TuxBlox: missing"
+  fi
+  if has_ge_proton; then
+    echo "GE-Proton: installed ($(ls -1d "$COMPAT_DIR"/GE-Proton* 2>/dev/null | xargs -n1 basename | paste -sd, -))"
+  else
+    echo "GE-Proton: missing"
+  fi
+  exit 0
+fi
+
+install_tuxblox() {
+  if [[ -x "$TUXBLOX_LAUNCHER" && $UPDATE -eq 0 ]]; then
+    echo "    TuxBlox already installed ($TUXBLOX_LAUNCHER)"
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "error: curl is required to install TuxBlox" >&2
+    return 1
+  fi
+
+  echo "--> Installing TuxBlox ($CHANNEL)..."
+  curl -fsSL https://tuxblox.net/install.sh | TUXBLOX_CHANNEL="$CHANNEL" bash
+}
+
+install_ge_proton() {
+  mkdir -p "$COMPAT_DIR"
+
+  if has_ge_proton && [[ $UPDATE -eq 0 ]]; then
+    echo "    GE-Proton already installed in $COMPAT_DIR"
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    echo "error: curl and python3 are required to fetch GE-Proton" >&2
+    return 1
+  fi
+
+  echo "--> Fetching latest GE-Proton release metadata..."
+  local release_json tag tarball_url sha_url
+  release_json=$(curl -fsSL https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest)
+
+  read -r tag tarball_url sha_url < <(python3 -B - "$release_json" <<'PY'
+import json, sys
+
+data = json.loads(sys.argv[1])
+tag = data.get("tag_name", "")
+tar_url = ""
+sha_url = ""
+for asset in data.get("assets", []):
+    name = asset.get("name", "")
+    url = asset.get("browser_download_url", "")
+    if name.endswith("-x86_64.tar.gz"):
+        tar_url = url
+    elif name.endswith("-x86_64.sha512sum"):
+        sha_url = url
+if not tar_url or not sha_url:
+    for asset in data.get("assets", []):
+        name = asset.get("name", "")
+        url = asset.get("browser_download_url", "")
+        if name.endswith(".tar.gz") and "aarch64" not in name and not tar_url:
+            tar_url = url
+        elif name.endswith(".sha512sum") and "aarch64" not in name and not sha_url:
+            sha_url = url
+print(tag, tar_url, sha_url)
+PY
+)
+
+  if [[ -z "$tag" || -z "$tarball_url" || -z "$sha_url" ]]; then
+    echo "error: failed to resolve latest GE-Proton x86_64 release assets" >&2
+    return 1
+  fi
+
+  if [[ -d "$COMPAT_DIR/${tag}-x86_64" || -d "$COMPAT_DIR/$tag" ]]; then
+    echo "    GE-Proton $tag is already up to date"
+    return 0
+  fi
+
+  local tmpdir
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf -- "$tmpdir"' RETURN
+
+  echo "--> Downloading $tag..."
+  (
+    cd "$tmpdir"
+    curl -fsSLO "$sha_url"
+    curl -fsSLO "$tarball_url"
+    sha512sum -c "$(basename "$sha_url")"
+    tar -xzf "$(basename "$tarball_url")" -C "$COMPAT_DIR"
+  )
+  echo "    Installed $tag into $COMPAT_DIR"
+}
+
+install_tuxblox
+install_ge_proton

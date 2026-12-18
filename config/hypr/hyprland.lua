@@ -38,3 +38,11 @@ o.window("^chrome-open\\.spotify\\.com__.*", {
   center = true,
   size = { 1280, 920 },
 })
+
+-- Roblox Studio (TuxBlox / Wine XWayland): avoid compositor blur artifacts and
+-- prevent focus-follows-mouse from hijacking floating plugin/animation panels.
+o.window("^(?i)robloxstudio(beta)?\\.exe$", {
+  no_blur = true,
+  no_follow_mouse = true,
+  idle_inhibit = "focus",
+})
