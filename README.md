@@ -35,7 +35,7 @@ bash ~/dotfiles/tests/run-all-tests.sh
 - **`han.break`**: Two-tier eye/recovery break timer (`20m/25s` and `50m/10m`) in `centerBegin` with Wayland `IdleMonitor` pause/reset, MPRIS pause, and prayer coordination.
 - **`han.fullwidth`**: Top-bar indicator in `centerBegin` shown whenever the active window is maximized (`Super + E`).
 - **`han.idle-suspend`**: Headless `service` plugin that runs `systemctl suspend` after 20 minutes idle on battery (`batteryTimeoutSeconds: 1200`, off on AC via `acTimeoutSeconds: 0` in `shell.json`) while respecting `stay-awake`, `suspend-off`, and Wayland/`ScreenSaver` idle inhibitors.
-- **`han.power-control`**: Aligned navbar fan & TDP controller in `right` displaying live fan speed (`0%`..`100%` in custom/manual modes, `Auto` in EC auto) with 4 custom-curve presets (`Silent`/`Cool`/`Studio`/`Max`), manual `Cool`/`Quiet`/`Manual`/`Custom` modes (`55°->0%, 56°->30%, 68°->60%, 80°->100%` hysteresis curve), `power-profiles-daemon` (`System Profile`), Panasonic EC (`eco`/`perf`), and Intel RAPL `PL1`/`PL2` Watt sliders (requires `panafanpwr` and `sudo bash ~/dotfiles/system/apply-system-tuning.sh` for passwordless `han-power-ctl` Watt writes).
+- **`han.power-control`**: Aligned navbar fan & TDP controller in `right` displaying live fan speed (`0%`..`100%` in custom/manual modes, `Auto` in EC auto) with 4 custom-curve presets (`Silent`/`Cool`/`Studio`/`Max`), manual `Cool`/`Quiet`/`Manual`/`Custom` modes (`55°->0%, 56°->30%, 68°->60%, 75°->100%` hysteresis curve), `power-profiles-daemon` (`System Profile` with automatic `28W/60W` RAPL restore on switching to `performance`), Panasonic EC (`eco`/`perf`), and Intel RAPL `PL1`/`PL2` Watt sliders (requires `panafanpwr` and `sudo bash ~/dotfiles/system/apply-system-tuning.sh` for passwordless `han-power-ctl` Watt writes).
 - **`han.spotify`**: Chrome Spotify Web controller in `centerBegin` + MV3 extension (`config/chrome/spotify-bridge/`) + Native Messaging host (`han-spotify-bridge-host`) keeping `open.spotify.com` in `special:spotify`.
 - **`han.system-monitor`**: Collapsible CPU, RAM, Intel `xe`/AMD GPU, temperature, battery wattage, ZRAM, network, and disk monitor panel in `right` (power profile switching lives solely in `han.power-control`).
 
@@ -45,8 +45,8 @@ bash ~/dotfiles/tests/run-all-tests.sh
 - **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks (`easyeffects` and `lsp-plugins-lv2` are installed automatically by `system/apply-system-tuning.sh`).
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
 - **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `han-gaming-setup` (TuxBlox + latest GE-Proton), `agyd`, `oc`, and `oca`.
-- **Gaming, Roblox Studio, Concat & Windows Compatibility (`local/bin/han-gaming-setup`, `hooks/post-update.d/`, `system/apply-system-tuning.sh`)**:
-  - **User-space (`bootstrap.sh`)**: `han-gaming-setup` restores **TuxBlox** (`~/.tuxblox`, Roblox Studio + Player) and latest **GE-Proton** (`~/.local/share/Steam/compatibilitytools.d/`), and links the `omarchy update` post-update hook (`han-apps-update`). Skip via `HAN_SKIP_GAMING_SETUP=1`.
+- **Gaming, Roblox Studio, Concat & Windows Compatibility (`config/gamemode/gamemode.ini`, `local/bin/han-gaming-setup`, `hooks/post-update.d/`, `system/apply-system-tuning.sh`)**:
+  - **User-space (`bootstrap.sh`)**: Symlinks `~/.config/gamemode.ini` (`desiredgov=powersave`, `igpu_power_threshold=-1`, `disable_splitlock=0`, `renice=10`, `ioprio=0`, `inhibit_screensaver=1`, and `powerprofilesctl set performance` / `omarchy-powerprofiles-set autodetect` hooks compatible with `intel_pstate` active HWP + PPD), restores **TuxBlox** (`~/.tuxblox`, Roblox Studio + Player) and latest **GE-Proton** (`~/.local/share/Steam/compatibilitytools.d/`), and links the `omarchy update` post-update hook (`han-apps-update`). Skip via `HAN_SKIP_GAMING_SETUP=1`.
   - **System packages (`apply-system-tuning.sh`)**: Installs Intel/AMD/NVIDIA `lib32` Vulkan drivers before **Steam** (`steam`, `steam-devices`), **Lutris** (`lutris`, `umu-launcher`, `python-protobuf`, with shebang pinned to `#!/bin/python3`), **`wine-staging`** (`wine-mono`, `wine-gecko`, `winetricks`), **ProtonPlus**, **MangoHud** (`mangohud`, `lib32-mangohud`), **GameMode** (`gamemode`, `lib32-gamemode` + `gamemode` group), **Gamescope**, **Bottles** (`com.usebottles.bottles` via Flatpak/Flathub for sandboxed Windows apps), and **Concat** (`concat-bin` from AUR, Rust-powered local-first CapCut alternative video editor). Skip via `HAN_SKIP_GAMING_PACKAGES=1`.
   - **Unified updates (`omarchy update`)**: Upgrades pacman and AUR packages (`concat-bin`, `steam`, `lutris`, `wine-staging`, etc.) and invokes `han-apps-update` to update TuxBlox, GE-Proton, Flatpak apps (Bottles), and preserve Lutris's `#!/bin/python3` shebang.
 
@@ -61,12 +61,13 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 | :--- | :--- | :--- | :--- | :--- |
 | **`power-saver`** | `powersave`, `no_turbo=1`, `hwp_dynamic_boost=0` | `power_saving`, `min_freq=rpn_freq` (`gt_RPn_freq_mhz`) | `adios` (`kyber` fallback), `pm_qos=100000`, `powersupersave` | `power_save on`, `power_save=1` |
 | **`balanced`** | `powersave`, Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `adios`/`kyber` (bat) / `none` (AC), `pm_qos=15000`, `default` | `power_save off`, `power_save=10` |
-| **`performance`** | `powersave` (HWP active), Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `none` + `pm_qos=0` + `performance` (AC) | `power_save off`, `power_save=10` |
+| **`performance`** | `powersave` (HWP active), Turbo on | `base`, `rpe_freq` (`gt_RP1_freq_mhz`) | `none` + `pm_qos=0` + `performance` (AC), restores hardware max RAPL (`28W/60W`) on transition | `power_save off`, `power_save=10` |
 
 - **Panasonic CF-FV1 Fan & Thermals**: Installs `acpi_call-dkms` + `panafanpwr` (AUR) with `fan_profile = cool` defaults for `balanced`/`power-saver` (`panafanpwrd.conf`), drops `--adaptive` on `thermald` (`20-panasonic-no-adaptive.conf`), moves `panafanpwrd-ppd.service` to `graphical.target`, restarts `panafanpwrd.socket` cleanly, and installs `han-power-ctl` + `99-han-power-ctl` (`%wheel` NOPASSWD) for custom RAPL PL1/PL2 Watt control from `han.power-control`.
 - **Panasonic CF-FV1 Software Fn Lock (`keyd`)**: Installs `keyd` and `/etc/keyd/default.conf` scoped to the internal keyboard (`0001:0001`) and `Video Bus` (`0000:0006`) so `F1`/`F2` (`brightnessdown`/`brightnessup`) and `F4`/`F5`/`F6` (`mute`/`volumedown`/`volumeup`) work without pressing `Fn`, while `Fn + F1..F6` sends `F1`–`F6`, modifier combos (`Alt+F4`, `Ctrl+F5`, `Shift+F*`, `Super+F*`, `Ctrl+Alt+F*`) stay intact, and external USB keyboards are left untouched.
+- **Panasonic CF-FV1 Touchpad Two-Finger Scroll (`libinput`)**: Installs `/etc/libinput/local-overrides.quirks` setting `ModelCircularTouchpad=0` for the CF-FV1 touchpad (`0x06CB:0xCE53`), restoring two-finger (`2fg`) vertical/horizontal scrolling after `libinput 1.33+` enabled circular scrolling by default via `50-system-panasonic.quirks`.
 - **Lid Suspend & Scheduler Hygiene**: Disables `ananicy-cpp` (avoids priority conflicts and `SCHED_IDLE` daemon throttling on desktop tasks) and overrides `HandleLidSwitchExternalPower=suspend` when undocked (`99-lid-suspend-override.conf`).
-- **Pacman Mirror Sync**: When CachyOS repositories are configured in `/etc/pacman.conf`, installs `/etc/pacman.d/mirrorlist` pointing to `mirror.omarchy.org` (with `geo.mirror.pkgbuild.com` fallback) so `core`, `extra`, and `multilib` stay synchronized with rolling CachyOS libraries.
+- **Pacman Mirror & Channel Switch Sync**: When CachyOS repositories are configured in `/etc/pacman.conf`, installs `/etc/pacman.d/mirrorlist` pointing to `mirror.omarchy.org` (with `geo.mirror.pkgbuild.com` fallback) so `core`, `extra`, and `multilib` stay synchronized with rolling CachyOS libraries, and links `~/.config/omarchy/hooks/pre-refresh-pacman.d/10-cachyos-repos` so `omarchy channel set` preserves `[cachyos-*]` before running `-Syyuu`.
 
 ---
 
@@ -117,7 +118,9 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   ├── omarchy/
 │   │   ├── shell.json
 │   │   ├── extensions/omarchy-menu.jsonc
-│   │   ├── hooks/post-update.d/han-apps-update
+│   │   ├── hooks/
+│   │   │   ├── post-update.d/han-apps-update
+│   │   │   └── pre-refresh-pacman.d/10-cachyos-repos
 │   │   └── plugins/
 │   │       ├── han.adzan/
 │   │       ├── han.agy-accounts/
@@ -128,6 +131,7 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   │       ├── han.spotify/
 │   │       └── han.system-monitor/
 │   ├── chrome/              # chrome-flags.conf + spotify-bridge/
+│   ├── gamemode/            # gamemode.ini (PPD/intel_pstate-safe GameMode tuning)
 │   ├── easyeffects/         # Laptop output preset, Dolby Atmos .irs convolver, and speaker autoload
 │   ├── systemd/user/        # easyeffects.service
 │   ├── foot/foot.ini
@@ -137,6 +141,6 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 ├── local/bin/               # agyd, han-gaming-setup, oc, oca, omarchy-download, han-spotify-bridge-{host,install}
 └── system/
     ├── apply-system-tuning.sh
-    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, pacman.d, keyd, panafanpwrd.conf
+    ├── etc/                 # limine, mkinitcpio, modprobe, sysctl, sudoers.d, udev, NetworkManager, systemd, pacman.d, keyd, libinput, panafanpwrd.conf
     └── usr/local/bin/       # han-power-ctl, han-power-tuning, han-power-profile-watcher
 ```

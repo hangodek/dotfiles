@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Re-inject CachyOS repositories and mirrorlist whenever `omarchy-refresh-pacman`
+# overwrites /etc/pacman.conf (e.g. `omarchy channel set edge`) before -Syyuu runs,
+# preventing CachyOS dependency downgrades such as pahole on linux-cachyos-headers.
+set -euo pipefail
+
+HOOK_REAL_PATH=$(readlink -f "${BASH_SOURCE[0]}")
+DOTFILES_ROOT=$(cd "$(dirname "$HOOK_REAL_PATH")/../../../.." && pwd)
+APPLY_SCRIPT="$DOTFILES_ROOT/system/apply-system-tuning.sh"
+MIRRORLIST_SRC="$DOTFILES_ROOT/system/etc/pacman.d/mirrorlist"
+
+[[ -f "$APPLY_SCRIPT" && -f /etc/pacman.d/cachyos-mirrorlist ]] || exit 0
+
+if ! grep -Eq '^[[:space:]]*\[cachyos' /etc/pacman.conf; then
+  sudo env HAN_APPLY_LIB_ONLY=1 bash -c '
+    set -euo pipefail
+    source "$1"
+    isa=$(detect_cachyos_isa)
+    configure_cachyos_pacman_conf /etc/pacman.conf "$isa"
+    if [[ -f "$2" ]]; then
+      install -Dm644 "$2" /etc/pacman.d/mirrorlist
+    fi
+  ' _ "$APPLY_SCRIPT" "$MIRRORLIST_SRC"
+fi

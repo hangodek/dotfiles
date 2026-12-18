@@ -419,11 +419,16 @@ install_panasonic_fn_lock() {
   systemctl restart keyd.service
 }
 
+install_panasonic_libinput_quirks() {
+  install -Dm644 "$SCRIPT_DIR/etc/libinput/local-overrides.quirks" /etc/libinput/local-overrides.quirks
+}
+
 sys_vendor=""
 [[ -r /sys/class/dmi/id/sys_vendor ]] && sys_vendor=$(</sys/class/dmi/id/sys_vendor)
 if [[ "$sys_vendor" == "Panasonic Corporation" ]]; then
   install_panasonic_fan_control
   install_panasonic_fn_lock
+  install_panasonic_libinput_quirks
 fi
 
 if (( needs_limine_update == 1 )) && command -v limine-update &>/dev/null; then

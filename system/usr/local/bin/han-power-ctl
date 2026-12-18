@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 
 DEFAULT_BOUNDS = (7_000_000, 28_000_000, 28_000_000, 60_000_000)
 STRICT_INT_RE = re.compile(r"^[0-9]+$")
@@ -134,6 +135,15 @@ def cmd_set_tdp(pl1_arg: str, pl2_arg: str) -> int:
     for path, value in writes:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(f"{value}\n")
+
+    run_dir = os.environ.get("HAN_RUN_DIR") or ("/run" if (os.environ.get("HAN_SYSFS_ROOT") or "/sys") == "/sys" else "")
+    if run_dir:
+        try:
+            os.makedirs(run_dir, exist_ok=True)
+            with open(os.path.join(run_dir, "han-power-ctl.last"), "w", encoding="utf-8") as fh:
+                fh.write(f"{int(time.time())} {pl1_uw} {pl2_uw}\n")
+        except OSError:
+            pass
     return 0
 
 

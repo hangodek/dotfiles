@@ -172,6 +172,11 @@ if [[ -f "$DOTFILES/config/chrome/chrome-flags.conf" ]]; then
   echo "    linked chrome-flags.conf"
 fi
 
+if [[ -f "$DOTFILES/config/gamemode/gamemode.ini" ]]; then
+  link_with_backup "$DOTFILES/config/gamemode/gamemode.ini" "$TARGET_HOME/.config/gamemode.ini"
+  echo "    linked gamemode.ini"
+fi
+
 if [[ -d "$DOTFILES/config/chrome/spotify-bridge" ]]; then
   link_with_backup "$DOTFILES/config/chrome/spotify-bridge" "$TARGET_HOME/.config/han-spotify-bridge"
   echo "    linked han-spotify-bridge Chrome extension"

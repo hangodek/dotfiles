@@ -17,7 +17,7 @@ var DEFAULT_CURVE = [
   { temp: 55, speed: 0 },
   { temp: 56, speed: 30 },
   { temp: 68, speed: 60 },
-  { temp: 80, speed: 100 }
+  { temp: 75, speed: 100 }
 ]
 
 var DEFAULT_BOUNDS = {

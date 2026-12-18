@@ -145,6 +145,11 @@ assert.equal(evUp.changed, true);
 assert.equal(evUp.speedPct, 60);
 assert.equal(evUp.nextPeakTempC, 68);
 
+const evMax = context.evaluateFanCurve(75, curve, 60, 68, 3);
+assert.equal(evMax.changed, true);
+assert.equal(evMax.speedPct, 100);
+assert.equal(evMax.nextPeakTempC, 75);
+
 const evHold = context.evaluateFanCurve(66, curve, 60, 68, 3);
 assert.equal(evHold.changed, false);
 assert.equal(evHold.speedPct, 60);

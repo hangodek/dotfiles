@@ -1,0 +1,8 @@
+# Disable libinput 1.33+ circular scrolling on Panasonic CF-FV1 so standard
+# two-finger vertical/horizontal scrolling (2fg) remains available.
+[Panasonic Let's Note CF-FV1 circular touchpad override]
+MatchBus=i2c
+MatchVendor=0x06CB
+MatchProduct=0xCE53
+MatchDMIModalias=dmi:*svnPanasonicCorporation*:pnCFFV1*
+ModelCircularTouchpad=0

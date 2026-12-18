@@ -311,8 +311,19 @@ Panel {
     commandError = ""
     systemProfile = p
     activePreset = ""
+    var maxRapl = null
+    if (p === "performance" && hasRootHelper) {
+      maxRapl = Logic.clampRaplLimits(hwBounds.maxPl1W, hwBounds.maxPl2W, hwBounds)
+      pendingPl1W = maxRapl.pl1W
+      pendingPl2W = maxRapl.pl2W
+      livePl1W = maxRapl.pl1W
+      livePl2W = maxRapl.pl2W
+    }
     saveState()
     enqueueCmd(["omarchy-powerprofiles-set", powerSourceArg(), p], "profile")
+    if (maxRapl !== null) {
+      enqueueCmd(["sudo", "-n", ctlBin, "set-tdp", String(maxRapl.pl1W * 1000000), String(maxRapl.pl2W * 1000000)], "tdp")
+    }
     if (hasPanafan && (fanMode === "custom" || fanMode === "manual")) {
       postProfileReconcileTimer.restart()
     }
@@ -777,8 +788,13 @@ Panel {
       onStreamFinished: {
         if (root.commandBusy) return
         var parsed = Logic.parsePanafanStatus(text)
+        var prevProfile = root.systemProfile
         if (parsed.mode !== "") root.ecMode = parsed.mode
         if (parsed.systemProfile !== "") root.systemProfile = parsed.systemProfile
+        if (parsed.systemProfile !== "" && parsed.systemProfile !== prevProfile) {
+          if (root.raplPl1Path !== "") raplPl1File.reload()
+          if (root.raplPl2Path !== "") raplPl2File.reload()
+        }
         if (parsed.fan !== "" && !root.hasSavedState) {
           if (parsed.fan === "auto:quiet") root.fanMode = "quiet"
           else if (parsed.fan === "auto:cool" || parsed.fan === "auto") root.fanMode = "cool"
@@ -805,7 +821,13 @@ Panel {
         for (var i = 0; i < lines.length; i++) {
           var parts = lines[i].trim().split(/\t+/)
           if (parts.length >= 2 && parts[1] === "1") {
-            root.systemProfile = Logic.sanitizeLabel(parts[0], 24).toLowerCase()
+            var nextProfile = Logic.sanitizeLabel(parts[0], 24).toLowerCase()
+            var changed = nextProfile !== "" && nextProfile !== root.systemProfile
+            root.systemProfile = nextProfile
+            if (changed) {
+              if (root.raplPl1Path !== "") raplPl1File.reload()
+              if (root.raplPl2Path !== "") raplPl2File.reload()
+            }
             break
           }
         }

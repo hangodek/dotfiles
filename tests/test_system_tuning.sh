@@ -11,6 +11,7 @@ ACPI_LOAD="$DOTFILES/system/etc/modules-load.d/acpi_call.conf"
 PANAFAN_CONF="$DOTFILES/system/etc/panafanpwrd.conf"
 MIRRORLIST="$DOTFILES/system/etc/pacman.d/mirrorlist"
 KEYD_CONF="$DOTFILES/system/etc/keyd/default.conf"
+LIBINPUT_QUIRKS="$DOTFILES/system/etc/libinput/local-overrides.quirks"
 APPLY_SCRIPT="$DOTFILES/system/apply-system-tuning.sh"
 
 assert_eq() {
@@ -24,7 +25,7 @@ assert_eq() {
 # 1. Verify bash/python/sudoers syntax across system scripts and this test.
 while IFS= read -r script; do
   bash -n "$script"
-done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh" "$DOTFILES/bootstrap.sh" "$DOTFILES/local/bin/han-gaming-setup" "$DOTFILES/config/omarchy/hooks/post-update.d/han-apps-update")
+done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh" "$DOTFILES/bootstrap.sh" "$DOTFILES/local/bin/han-gaming-setup" "$DOTFILES/config/omarchy/hooks")
 [[ -x "$CTL" ]]
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$CTL"
 if command -v visudo >/dev/null 2>&1; then
@@ -79,6 +80,14 @@ grep -qx 'f4 = A-f4' "$KEYD_CONF"
 grep -qx 'f1 = C-A-f1' "$KEYD_CONF"
 grep -q 'install_panasonic_fn_lock' "$APPLY_SCRIPT"
 grep -q 'etc/keyd/default\.conf.*/etc/keyd/default\.conf' "$APPLY_SCRIPT"
+test -f "$LIBINPUT_QUIRKS"
+grep -qxF 'MatchBus=i2c' "$LIBINPUT_QUIRKS"
+grep -qxF 'MatchVendor=0x06CB' "$LIBINPUT_QUIRKS"
+grep -qxF 'MatchProduct=0xCE53' "$LIBINPUT_QUIRKS"
+grep -qxF 'MatchDMIModalias=dmi:*svnPanasonicCorporation*:pnCFFV1*' "$LIBINPUT_QUIRKS"
+grep -qxF 'ModelCircularTouchpad=0' "$LIBINPUT_QUIRKS"
+grep -q 'install_panasonic_libinput_quirks' "$APPLY_SCRIPT"
+grep -q 'etc/libinput/local-overrides\.quirks.*/etc/libinput/local-overrides\.quirks' "$APPLY_SCRIPT"
 grep -q 'ensure_valid_pacman_keyring' "$APPLY_SCRIPT"
 grep -q 'install_cachyos_repo_and_packages' "$APPLY_SCRIPT"
 grep -q 'linux-cachyos' "$APPLY_SCRIPT"
@@ -215,6 +224,44 @@ assert_eq "$(<"$SYS_I915/block/nvme0n1/queue/scheduler")" "kyber" "i915 fallback
 run_tuner "$SYS_I915" "balanced" "$TMP_ROOT/iw_i915.log"
 assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:00:04.0/power/control")" "on" "i915 balanced proc_thermal"
 assert_eq "$(<"$SYS_I915/class/drm/card1/gt_min_freq_mhz")" "350" "i915 balanced gt_min_freq_mhz"
+
+# Case C: RAPL restoration on balanced -> performance transition and stamp protection
+SYS_RAPL_TUNE="$TMP_ROOT/sys_rapl_tune"
+RUN_RAPL_TUNE="$TMP_ROOT/run_rapl_tune"
+init_common_sysfs "$SYS_RAPL_TUNE"
+mkdir -p \
+  "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0" \
+  "$SYS_RAPL_TUNE/class/powercap/intel-rapl:0" \
+  "$SYS_RAPL_TUNE/bus/pci/devices/0000:00:04.0/power_limits"
+printf '1\n' > "$SYS_RAPL_TUNE/class/power_supply/AC/online"
+printf '1\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/enabled"
+printf '15000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw"
+printf '35000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
+printf '0\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl:0/enabled"
+printf '15000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"
+printf '35000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl:0/constraint_1_power_limit_uw"
+printf '28000000\n' > "$SYS_RAPL_TUNE/bus/pci/devices/0000:00:04.0/power_limits/power_limit_0_max_uw"
+printf '60000000\n' > "$SYS_RAPL_TUNE/bus/pci/devices/0000:00:04.0/power_limits/power_limit_1_max_uw"
+
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "balanced" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "15000000" "balanced keeps rapl pl1"
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "performance" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "28000000" "transition restores mmio pl1"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "60000000" "transition restores mmio pl2"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl:0/constraint_0_power_limit_uw")" "15000000" "disabled rapl0 pl1 untouched"
+
+# Already in performance: custom Studio 22W/45W is preserved across re-runs.
+printf '22000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw"
+printf '45000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "performance" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "22000000" "steady performance keeps custom pl1"
+
+# Fresh han-power-ctl stamp protects Studio preset across balanced -> performance transition.
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "balanced" "$TMP_ROOT/iw_rapl.log"
+HAN_SYSFS_ROOT="$SYS_RAPL_TUNE" HAN_RUN_DIR="$RUN_RAPL_TUNE" "$CTL" set-tdp 22000000 45000000
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "performance" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "22000000" "fresh ctl stamp preserves Studio pl1"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "45000000" "fresh ctl stamp preserves Studio pl2"
 
 # 4. Verify han-power-ctl against mock sysfs fixtures.
 assert_fail() {
@@ -377,5 +424,23 @@ cp "$TMP_ROOT/pacman_v4.conf.bak" "$PACMAN_CONF_V3"
 )
 grep -qx '\[cachyos-v3\]' "$PACMAN_CONF_V3"
 grep -qx 'Include = /etc/pacman.d/cachyos-v3-mirrorlist' "$PACMAN_CONF_V3"
+
+# 6. Verify GameMode user config invariants.
+GAMEMODE_INI="$DOTFILES/config/gamemode/gamemode.ini"
+[[ -f "$GAMEMODE_INI" ]]
+grep -qx 'desiredgov=powersave' "$GAMEMODE_INI"
+grep -qx 'igpu_desiredgov=powersave' "$GAMEMODE_INI"
+grep -qx 'igpu_power_threshold=-1' "$GAMEMODE_INI"
+grep -qx 'disable_splitlock=0' "$GAMEMODE_INI"
+grep -qx 'softrealtime=off' "$GAMEMODE_INI"
+grep -qx 'renice=10' "$GAMEMODE_INI"
+grep -qx 'ioprio=0' "$GAMEMODE_INI"
+grep -qx 'inhibit_screensaver=1' "$GAMEMODE_INI"
+
+# 7. Verify pre-refresh-pacman hook preserves CachyOS repos.
+PRE_REFRESH_HOOK="$DOTFILES/config/omarchy/hooks/pre-refresh-pacman.d/10-cachyos-repos"
+[[ -x "$PRE_REFRESH_HOOK" ]]
+grep -q 'configure_cachyos_pacman_conf' "$PRE_REFRESH_HOOK"
+grep -q 'HAN_APPLY_LIB_ONLY=1' "$PRE_REFRESH_HOOK"
 
 echo "System tuning tests passed!"
