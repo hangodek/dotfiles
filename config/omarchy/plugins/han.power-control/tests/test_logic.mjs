@@ -53,6 +53,8 @@ const discRaw = [
   "cpu_temp\t/sys/class/hwmon/hwmon8/temp1_input",
   "cooling_cur\t/sys/class/thermal/cooling_device0/cur_state",
   "cooling_max\t/sys/class/thermal/cooling_device0/max_state",
+  "cooling_aux_cur\t/sys/class/thermal/cooling_device1/cur_state",
+  "cooling_aux_max\t/sys/class/thermal/cooling_device1/max_state",
   "rapl_pl1\t/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw",
   "rapl_pl2\t/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw",
   "dptf_pl1_min\t/sys/bus/pci/devices/0000:00:04.0/power_limits/power_limit_0_min_uw",
@@ -68,10 +70,16 @@ const disc = context.parseDiscovery(discRaw);
 assert.equal(disc.cpuTempPath, "/sys/class/hwmon/hwmon8/temp1_input");
 assert.equal(disc.coolingCurPath, "/sys/class/thermal/cooling_device0/cur_state");
 assert.equal(disc.coolingMaxPath, "/sys/class/thermal/cooling_device0/max_state");
+assert.equal(disc.coolingAuxCurPath, "/sys/class/thermal/cooling_device1/cur_state");
+assert.equal(disc.coolingAuxMaxPath, "/sys/class/thermal/cooling_device1/max_state");
 assert.equal(disc.raplPl1Path, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw");
 assert.equal(disc.raplPl2Path, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw");
 assert.equal(disc.hasPanafan, true);
 assert.equal(disc.hasRootHelper, true);
+
+const discEmpty = context.parseDiscovery("");
+assert.equal(discEmpty.coolingAuxCurPath, "");
+assert.equal(discEmpty.coolingAuxMaxPath, "");
 
 // 4. panafanpwr status parsing (JSON and key:value text)
 const psJson = context.parsePanafanStatus(JSON.stringify({

@@ -378,6 +378,64 @@ fi
 rm -f "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
 assert_fail "missing sysfs constraint" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 40000000
 
+# Verify set-aux-fan against single-fan, non-TFN, and dual-fan (TFN1 + TFN2) fixtures.
+HAN_SYSFS_ROOT="$TMP_ROOT/empty_sysfs" "$CTL" set-aux-fan 50
+mkdir -p \
+  "$SYS_RAPL/class/thermal/cooling_device0" \
+  "$SYS_RAPL/class/thermal/cooling_device2"
+printf 'TFN1\n' > "$SYS_RAPL/class/thermal/cooling_device0/type"
+printf '12\n' > "$SYS_RAPL/class/thermal/cooling_device0/cur_state"
+printf '50\n' > "$SYS_RAPL/class/thermal/cooling_device0/max_state"
+printf 'Fan\n' > "$SYS_RAPL/class/thermal/cooling_device2/type"
+printf '0\n' > "$SYS_RAPL/class/thermal/cooling_device2/cur_state"
+printf '1\n' > "$SYS_RAPL/class/thermal/cooling_device2/max_state"
+
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 80
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device0/cur_state")" "12" "set-aux-fan single-fan TFN1 untouched"
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device2/cur_state")" "0" "set-aux-fan non-TFN untouched"
+
+DISCOVER_SH="$DOTFILES/config/omarchy/plugins/han.power-control/discover-power.sh"
+DISC_SINGLE=$(HAN_PWR_THERMAL_ROOT="$SYS_RAPL/class/thermal" HAN_PWR_HWMON_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_RAPL_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_DPTF_LIMITS_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_PSY_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_CTL_BIN="" HAN_PWR_PANAFAN_BIN="" bash "$DISCOVER_SH")
+grep -qx $'cooling_cur\t'"$SYS_RAPL/class/thermal/cooling_device0/cur_state" <<< "$DISC_SINGLE"
+! grep -q $'^cooling_aux_cur\t' <<< "$DISC_SINGLE"
+
+mkdir -p "$SYS_RAPL/class/thermal/cooling_device1"
+printf 'TFN2\n' > "$SYS_RAPL/class/thermal/cooling_device1/type"
+printf '0\n' > "$SYS_RAPL/class/thermal/cooling_device1/cur_state"
+printf '50\n' > "$SYS_RAPL/class/thermal/cooling_device1/max_state"
+
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 100
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device1/cur_state")" "50" "set-aux-fan 100 sets TFN2=50"
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device0/cur_state")" "12" "set-aux-fan dual keeps TFN1"
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device2/cur_state")" "0" "set-aux-fan dual keeps Fan"
+
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 50
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device1/cur_state")" "25" "set-aux-fan 50 sets TFN2=25"
+
+assert_fail "aux fan above 100" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 101
+assert_fail "aux fan negative" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan -1
+assert_fail "aux fan float" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 50.5
+assert_fail "aux fan hex" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 0x32
+assert_fail "aux fan empty" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan ''
+assert_fail "aux fan missing arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan
+assert_fail "aux fan extra arg" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 50 1
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device1/cur_state")" "25" "failed aux calls kept TFN2"
+
+HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 0
+assert_eq "$(<"$SYS_RAPL/class/thermal/cooling_device1/cur_state")" "0" "set-aux-fan 0 sets TFN2=0"
+
+DISC_DUAL=$(HAN_PWR_THERMAL_ROOT="$SYS_RAPL/class/thermal" HAN_PWR_HWMON_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_RAPL_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_DPTF_LIMITS_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_PSY_ROOT="$TMP_ROOT/empty_sysfs" HAN_PWR_CTL_BIN="" HAN_PWR_PANAFAN_BIN="" bash "$DISCOVER_SH")
+grep -qx $'cooling_aux_cur\t'"$SYS_RAPL/class/thermal/cooling_device1/cur_state" <<< "$DISC_DUAL"
+grep -qx $'cooling_aux_max\t'"$SYS_RAPL/class/thermal/cooling_device1/max_state" <<< "$DISC_DUAL"
+
+if (( EUID != 0 )); then
+  chmod 0444 "$SYS_RAPL/class/thermal/cooling_device1/cur_state"
+  assert_fail "unwritable aux fan sysfs" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 50
+  chmod 0644 "$SYS_RAPL/class/thermal/cooling_device1/cur_state"
+fi
+rm -f "$SYS_RAPL/class/thermal/cooling_device1/cur_state"
+assert_fail "missing aux fan cur_state" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-aux-fan 50
+
 # 5. Verify configure_cachyos_pacman_conf against mock pacman.conf fixtures.
 PACMAN_CONF_V4="$TMP_ROOT/pacman_v4.conf"
 cat > "$PACMAN_CONF_V4" <<'EOF'

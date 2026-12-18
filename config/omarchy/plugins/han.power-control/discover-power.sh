@@ -100,6 +100,21 @@ if [[ -n "$cooling_dir" ]]; then
   [[ -r "$cooling_dir/max_state" ]] && emit_kv "cooling_max" "$cooling_dir/max_state"
 fi
 
+# ---- Secondary Panasonic Cooling Device (e.g. TFN2 on dual-fan units) ----
+cooling_aux_dir=""
+for cd in "$thermal_root"/cooling_device*; do
+  [[ "$cd" == "$cooling_dir" ]] && continue
+  ctype="$(read_trimmed "$cd/type" 2>/dev/null || true)"
+  if [[ "$ctype" == TFN* && "$ctype" != "TFN1" ]] && [[ -r "$cd/cur_state" ]]; then
+    cooling_aux_dir="$cd"
+    break
+  fi
+done
+if [[ -n "$cooling_aux_dir" ]]; then
+  [[ -r "$cooling_aux_dir/cur_state" ]] && emit_kv "cooling_aux_cur" "$cooling_aux_dir/cur_state"
+  [[ -r "$cooling_aux_dir/max_state" ]] && emit_kv "cooling_aux_max" "$cooling_aux_dir/max_state"
+fi
+
 # ---- RAPL Package Power Limits ----
 rapl_pkg=""
 for cand in "$rapl_root"/intel-rapl-mmio:0 "$rapl_root"/intel-rapl:0 "$rapl_root"/intel-rapl*; do

@@ -69,6 +69,8 @@ function parseDiscovery(raw) {
     cpuTempPath: "",
     coolingCurPath: "",
     coolingMaxPath: "",
+    coolingAuxCurPath: "",
+    coolingAuxMaxPath: "",
     raplPl1Path: "",
     raplPl2Path: "",
     raplMaxPl1Path: "",
@@ -91,6 +93,8 @@ function parseDiscovery(raw) {
     if (key === "cpu_temp") out.cpuTempPath = val
     else if (key === "cooling_cur") out.coolingCurPath = val
     else if (key === "cooling_max") out.coolingMaxPath = val
+    else if (key === "cooling_aux_cur") out.coolingAuxCurPath = val
+    else if (key === "cooling_aux_max") out.coolingAuxMaxPath = val
     else if (key === "rapl_pl1") out.raplPl1Path = val
     else if (key === "rapl_pl2") out.raplPl2Path = val
     else if (key === "dptf_pl1_max") out.raplMaxPl1Path = val

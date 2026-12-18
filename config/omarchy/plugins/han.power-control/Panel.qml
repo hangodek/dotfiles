@@ -52,6 +52,8 @@ Panel {
   property string cpuTempPath: ""
   property string coolingCurPath: ""
   property string coolingMaxPath: ""
+  property string coolingAuxCurPath: ""
+  property string coolingAuxMaxPath: ""
   property string raplPl1Path: ""
   property string raplPl2Path: ""
   property string raplMinPl1Path: ""
@@ -68,6 +70,8 @@ Panel {
   property real cpuTempC: -1
   property int coolingCurState: -1
   property int coolingMaxState: 50
+  property int coolingAuxState: -1
+  property int coolingAuxMaxState: 50
   property int livePl1W: 15
   property int livePl2W: 35
   property var hwBounds: ({ minPl1W: 7, maxPl1W: 28, minPl2W: 35, maxPl2W: 60 })
@@ -109,6 +113,9 @@ Panel {
     : ((coolingCurState >= 0 && coolingMaxState > 0)
         ? Logic.snapFanSpeed(coolingCurState * 100 / coolingMaxState)
         : -1)
+  readonly property int coolingAuxPct: (coolingAuxState >= 0 && coolingAuxMaxState > 0)
+    ? Logic.snapFanSpeed(coolingAuxState * 100 / coolingAuxMaxState)
+    : -1
   readonly property bool overrideActive: effectiveFanMode === "manual" || effectiveFanMode === "custom"
   readonly property bool tdpDirty: (pendingPl1W !== livePl1W || pendingPl2W !== livePl2W) && !commandBusy
 
@@ -260,16 +267,24 @@ Panel {
     }
   }
 
+  function enqueueAuxFanSpeed(pct, tag) {
+    if (!hasRootHelper || coolingAuxCurPath === "") return
+    enqueueCmd(["sudo", "-n", ctlBin, "set-aux-fan", String(pct)], tag || "fan")
+  }
+
   function syncFanHardware() {
     if (!hasPanafan) return
     if (fanMode === "cool" || fanMode === "quiet") {
+      lastFanWriteMs = Date.now()
       enqueueCmd(["panafanpwr", "fan-speed", "0"], "fan")
+      enqueueAuxFanSpeed(0, "fan")
       enqueueCmd(["panafanpwr", "fan-profile", fanMode], "fan")
     } else if (fanMode === "manual") {
       var target = Logic.snapFanSpeed(manualFanPct)
       manualFanPct = target
       lastFanWriteMs = Date.now()
       enqueueCmd(["panafanpwr", "fan-speed", String(target)], "fan")
+      enqueueAuxFanSpeed(target, "fan")
     } else if (fanMode === "custom") {
       triggerFreshCurveApply()
     }
@@ -394,6 +409,7 @@ Panel {
     if (!hasPanafan) return
     lastFanWriteMs = Date.now()
     enqueueCmd(["panafanpwr", "fan-speed", String(target)], "fan")
+    enqueueAuxFanSpeed(target, "fan")
   }
 
   function updateCurvePoint(index, deltaTemp, deltaSpeed) {
@@ -426,11 +442,17 @@ Panel {
     evaluatedTargetPct = res.speedPct
     if (!hasPanafan) return
 
-    var drifted = coolingCurPct >= 0 && Math.abs(coolingCurPct - res.speedPct) >= 2
-    if (forceApply || res.changed || drifted) {
+    var primaryDrifted = coolingCurPct >= 0 && Math.abs(coolingCurPct - res.speedPct) >= 2
+    var auxDrifted = coolingAuxCurPath !== "" && coolingAuxPct >= 0 && Math.abs(coolingAuxPct - res.speedPct) >= 2
+    if (forceApply || res.changed || primaryDrifted || auxDrifted) {
       appliedCurvePct = res.speedPct
       lastFanWriteMs = Date.now()
-      enqueueCmd(["panafanpwr", "fan-speed", String(res.speedPct)], "reconcile")
+      if (forceApply || res.changed || primaryDrifted) {
+        enqueueCmd(["panafanpwr", "fan-speed", String(res.speedPct)], "reconcile")
+      }
+      if (forceApply || res.changed || auxDrifted) {
+        enqueueAuxFanSpeed(res.speedPct, "reconcile")
+      }
     }
   }
 
@@ -441,10 +463,23 @@ Panel {
       evaluateAndApplyCurve(false)
     } else if (fanMode === "manual") {
       var target = Logic.snapFanSpeed(manualFanPct)
-      if (target > 0 && coolingCurPct >= 0 && Math.abs(coolingCurPct - target) >= 2) {
+      var primaryDrifted = coolingCurPct >= 0 && Math.abs(coolingCurPct - target) >= 2
+      var auxDrifted = coolingAuxCurPath !== "" && coolingAuxPct >= 0 && Math.abs(coolingAuxPct - target) >= 2
+      if (target > 0 && (primaryDrifted || auxDrifted)) {
         lastFanWriteMs = Date.now()
-        enqueueCmd(["panafanpwr", "fan-speed", String(target)], "reconcile")
+        if (primaryDrifted) {
+          enqueueCmd(["panafanpwr", "fan-speed", String(target)], "reconcile")
+        }
+        if (auxDrifted) {
+          enqueueAuxFanSpeed(target, "reconcile")
+        }
+      } else if (target === 0 && coolingCurState === 0 && coolingAuxState > 0) {
+        lastFanWriteMs = Date.now()
+        enqueueAuxFanSpeed(0, "reconcile")
       }
+    } else if ((fanMode === "cool" || fanMode === "quiet") && coolingCurState === 0 && coolingAuxState > 0) {
+      lastFanWriteMs = Date.now()
+      enqueueAuxFanSpeed(0, "reconcile")
     }
   }
 
@@ -474,6 +509,7 @@ Panel {
 
     if (cpuTempPath !== "" && (opened || fanMode === "custom")) cpuTempFile.reload()
     if (coolingCurPath !== "") coolingCurFile.reload()
+    if (coolingAuxCurPath !== "") coolingAuxCurFile.reload()
     if (opened) {
       if (acOnlinePath !== "") acOnlineFile.reload()
       if (batStatusPath !== "") batStatusFile.reload()
@@ -544,8 +580,9 @@ Panel {
     repeat: false
     onTriggered: {
       if (root.coolingCurPath !== "") coolingCurFile.reload()
+      if (root.coolingAuxCurPath !== "") coolingAuxCurFile.reload()
       if (root.fanMode === "custom") root.evaluateAndApplyCurve(true)
-      else if (root.fanMode === "manual") root.reconcileFanDrift()
+      else root.reconcileFanDrift()
     }
   }
 
@@ -651,6 +688,30 @@ Panel {
   }
 
   FileView {
+    id: coolingAuxCurFile
+    path: root.coolingAuxCurPath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      var n = parseInt(String(text()).trim(), 10)
+      root.coolingAuxState = isFinite(n) && n >= 0 ? n : -1
+      root.reconcileFanDrift()
+    }
+    onLoadFailed: root.coolingAuxState = -1
+  }
+
+  FileView {
+    id: coolingAuxMaxFile
+    path: root.coolingAuxMaxPath
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      var n = parseInt(String(text()).trim(), 10)
+      if (isFinite(n) && n > 0) root.coolingAuxMaxState = n
+    }
+  }
+
+  FileView {
     id: raplPl1File
     path: root.raplPl1Path
     watchChanges: false
@@ -741,6 +802,8 @@ Panel {
         root.cpuTempPath = d.cpuTempPath
         root.coolingCurPath = d.coolingCurPath
         root.coolingMaxPath = d.coolingMaxPath
+        root.coolingAuxCurPath = d.coolingAuxCurPath
+        root.coolingAuxMaxPath = d.coolingAuxMaxPath
         root.raplPl1Path = d.raplPl1Path
         root.raplPl2Path = d.raplPl2Path
         root.raplMinPl1Path = d.raplMinPl1Path
@@ -754,6 +817,7 @@ Panel {
         root.discoveryDone = true
 
         if (root.coolingMaxPath !== "") coolingMaxFile.reload()
+        if (root.coolingAuxMaxPath !== "") coolingAuxMaxFile.reload()
         if (root.raplMinPl1Path !== "") raplMinPl1File.reload()
         if (root.raplMaxPl1Path !== "") raplMaxPl1File.reload()
         if (root.raplMinPl2Path !== "") raplMinPl2File.reload()
@@ -774,6 +838,7 @@ Panel {
     onExited: function(exitCode) {
       if (exitCode === 0) {
         root.hasRootHelper = true
+        if (root.coolingAuxCurPath !== "") coolingAuxCurFile.reload()
         if (root.raplPl1Path !== "") raplPl1File.reload()
         if (root.raplPl2Path !== "") raplPl2File.reload()
       }
@@ -865,6 +930,7 @@ Panel {
       if (!root.commandBusy) {
         root.applyingTdp = false
         if (root.coolingCurPath !== "") coolingCurFile.reload()
+        if (root.coolingAuxCurPath !== "") coolingAuxCurFile.reload()
         if (root.hasPanafan && !panafanStatusProc.running) panafanStatusProc.running = true
         else if (!root.hasPanafan && !powerListProc.running) powerListProc.running = true
         if (root._needsReconcile) {

@@ -147,6 +147,41 @@ def cmd_set_tdp(pl1_arg: str, pl2_arg: str) -> int:
     return 0
 
 
+def cmd_set_aux_fan(pct_arg: str) -> int:
+    pct = parse_strict_uint(pct_arg, "pct")
+    if not (0 <= pct <= 100):
+        raise ValueError(f"pct {pct} outside [0, 100]")
+
+    thermal_dir = sysfs_path("class/thermal")
+    if not os.path.isdir(thermal_dir):
+        return 0
+
+    writes: list[tuple[str, int]] = []
+    for entry in sorted(os.listdir(thermal_dir)):
+        if not entry.startswith("cooling_device"):
+            continue
+        cd = os.path.join(thermal_dir, entry)
+        ctype = read_opt_str(os.path.join(cd, "type"))
+        if not ctype or not ctype.startswith("TFN") or ctype == "TFN1":
+            continue
+        cur_path = os.path.join(cd, "cur_state")
+        if not os.path.exists(cur_path):
+            raise FileNotFoundError(f"Missing sysfs node: {cur_path}")
+        try:
+            max_state = read_int_file(os.path.join(cd, "max_state"))
+        except (OSError, ValueError):
+            max_state = 50
+        if max_state < 0:
+            continue
+        state = min(max_state, max(0, (pct * max_state + 50) // 100))
+        writes.append((cur_path, state))
+
+    for path, value in writes:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{value}\n")
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if len(argv) == 1 and argv[0] == "probe":
         print("ok")
@@ -155,7 +190,12 @@ def main(argv: list[str]) -> int:
         return cmd_read()
     if len(argv) == 3 and argv[0] == "set-tdp":
         return cmd_set_tdp(argv[1], argv[2])
-    print("Usage: han-power-ctl <probe|read|set-tdp <pl1_uw> <pl2_uw>>", file=sys.stderr)
+    if len(argv) == 2 and argv[0] == "set-aux-fan":
+        return cmd_set_aux_fan(argv[1])
+    print(
+        "Usage: han-power-ctl <probe|read|set-tdp <pl1_uw> <pl2_uw>|set-aux-fan <pct>>",
+        file=sys.stderr,
+    )
     return 2
 
 
