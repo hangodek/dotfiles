@@ -423,6 +423,22 @@ install_panasonic_libinput_quirks() {
   install -Dm644 "$SCRIPT_DIR/etc/libinput/local-overrides.quirks" /etc/libinput/local-overrides.quirks
 }
 
+configure_bettercap_caps() {
+  if [[ -f "$SCRIPT_DIR/etc/pacman.d/hooks/99-bettercap-setcap.hook" ]]; then
+    install -Dm644 "$SCRIPT_DIR/etc/pacman.d/hooks/99-bettercap-setcap.hook" \
+      /etc/pacman.d/hooks/99-bettercap-setcap.hook
+  fi
+  if [[ -x /usr/bin/bettercap ]] && command -v setcap >/dev/null 2>&1; then
+    local caps=""
+    caps=$(getcap /usr/bin/bettercap 2>/dev/null || true)
+    if [[ "$caps" != *cap_net_raw* || "$caps" != *cap_net_admin* || "$caps" != *cap_net_bind_service* ]]; then
+      setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/bettercap
+    fi
+  fi
+}
+
+configure_bettercap_caps
+
 sys_vendor=""
 [[ -r /sys/class/dmi/id/sys_vendor ]] && sys_vendor=$(</sys/class/dmi/id/sys_vendor)
 if [[ "$sys_vendor" == "Panasonic Corporation" ]]; then

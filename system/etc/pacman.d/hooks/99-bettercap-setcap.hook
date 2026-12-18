@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = bettercap
+
+[Action]
+Description = Granting network capabilities to bettercap for sudo-less background run...
+When = PostTransaction
+Exec = /usr/bin/setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/bettercap
