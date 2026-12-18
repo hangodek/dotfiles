@@ -127,7 +127,6 @@ init_common_sysfs() {
     "$root/bus/pci/devices/0000:00:08.0/power" \
     "$root/bus/pci/devices/0000:58:00.0/power" \
     "$root/class/net/wlan0/wireless" \
-    "$root/module/workqueue/parameters" \
     "$root/block/nvme0n1/queue" \
     "$root/block/nvme0n1/device/power"
   printf 'Mains\n' > "$root/class/power_supply/AC/type"
@@ -139,7 +138,6 @@ init_common_sysfs() {
   printf 'auto\n' > "$root/bus/pci/devices/0000:00:04.0/power/control"
   printf 'on\n' > "$root/bus/pci/devices/0000:00:08.0/power/control"
   printf 'on\n' > "$root/bus/pci/devices/0000:58:00.0/power/control"
-  printf 'Y\n' > "$root/module/workqueue/parameters/power_efficient"
   printf '[none] mq-deadline kyber adios bfq \n' > "$root/block/nvme0n1/queue/scheduler"
   printf '1\n' > "$root/block/nvme0n1/queue/iostats"
   printf '15000\n' > "$root/block/nvme0n1/device/power/pm_qos_latency_tolerance_us"
@@ -169,7 +167,6 @@ assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:00:08.0/power/control")" "auto" "xe 
 assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:58:00.0/power/control")" "auto" "xe power-saver 58:00.0"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/power_profile")" "power_saving" "xe power-saver power_profile"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/min_freq")" "100" "xe power-saver min_freq"
-assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "Y" "xe power-saver wq"
 assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "adios" "xe power-saver nvme adios"
 assert_eq "$(<"$TMP_ROOT/iw_xe.log")" "dev wlan0 set power_save on" "xe power-saver wifi"
 
@@ -177,13 +174,11 @@ run_tuner "$SYS_XE" "balanced" "$TMP_ROOT/iw_xe.log"
 assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:00:04.0/power/control")" "on" "xe balanced proc_thermal"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/power_profile")" "base" "xe balanced power_profile"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/min_freq")" "300" "xe balanced min_freq"
-assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "Y" "xe balanced wq"
 assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "adios" "xe balanced bat nvme adios"
 assert_eq "$(<"$TMP_ROOT/iw_xe.log")" "dev wlan0 set power_save off" "xe balanced wifi"
 
 printf '1\n' > "$SYS_XE/class/power_supply/AC/online"
 run_tuner "$SYS_XE" "performance" "$TMP_ROOT/iw_xe.log"
-assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "N" "xe performance ac wq"
 assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "none" "xe performance ac nvme none"
 
 # Case B: i915 GPU fallback + kyber NVMe fallback when adios is absent

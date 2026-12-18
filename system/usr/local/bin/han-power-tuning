@@ -67,7 +67,6 @@ nvme_sched="adios"
 nvme_iostats="1"
 nvme_pm_qos="15000"
 aspm_policy="default"
-wq_power_efficient="Y"
 wifi_ps="off"
 audio_ps="10"
 
@@ -89,10 +88,7 @@ elif (( ac_online == 1 )); then
     fi
     nvme_pm_qos="0"
     aspm_policy="performance"
-    wq_power_efficient="N"
   fi
-elif [[ "$profile" == "performance" ]]; then
-  wq_power_efficient="N"
 fi
 
 for f in "$SYSFS_ROOT"/devices/system/cpu/cpufreq/policy*/scaling_governor; do
@@ -135,7 +131,6 @@ for d in "$SYSFS_ROOT"/block/nvme*; do
 done
 
 write_sysfs "$SYSFS_ROOT/module/pcie_aspm/parameters/policy" "$aspm_policy"
-write_sysfs "$SYSFS_ROOT/module/workqueue/parameters/power_efficient" "$wq_power_efficient"
 
 # Keep proc_thermal / Intel DPTF (0000:00:04.0) active; runtime-suspending it stalls thermal polling.
 write_sysfs "$SYSFS_ROOT/bus/pci/devices/0000:00:04.0/power/control" "on"
