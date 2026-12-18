@@ -149,8 +149,8 @@ install_cachyos_repo_and_packages() {
   fi
 
   local target_pkgs=(
-    linux-cachyos-bore-lto
-    linux-cachyos-bore-lto-headers
+    linux-cachyos
+    linux-cachyos-headers
     clang
     lld
     llvm
@@ -160,7 +160,7 @@ install_cachyos_repo_and_packages() {
     yt-dlp
   )
 
-  if ! pacman -Q linux-cachyos-bore-lto >/dev/null 2>&1; then
+  if ! pacman -Q linux-cachyos >/dev/null 2>&1; then
     needs_limine_update=1
   fi
 
@@ -353,6 +353,6 @@ if (( needs_limine_update == 1 )) && command -v limine-update &>/dev/null; then
 fi
 
 echo "System tuning applied."
-if [[ "$(uname -r)" != *cachyos* ]] || (( needs_limine_update == 1 )); then
-  echo "Reboot required to boot into linux-cachyos-bore-lto and activate updated boot/GPU parameters."
+if [[ "$(uname -r)" != *cachyos* ]] || [[ "$(uname -r)" == *bore* ]] || (( needs_limine_update == 1 )); then
+  echo "Reboot required to boot into linux-cachyos (AutoFDO + Propeller + LTO) and activate updated boot/GPU/CPU parameters."
 fi

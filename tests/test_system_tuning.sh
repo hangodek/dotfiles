@@ -81,8 +81,12 @@ grep -q 'install_panasonic_fn_lock' "$APPLY_SCRIPT"
 grep -q 'etc/keyd/default\.conf.*/etc/keyd/default\.conf' "$APPLY_SCRIPT"
 grep -q 'ensure_valid_pacman_keyring' "$APPLY_SCRIPT"
 grep -q 'install_cachyos_repo_and_packages' "$APPLY_SCRIPT"
-grep -q 'linux-cachyos-bore-lto' "$APPLY_SCRIPT"
-grep -q 'linux-cachyos-bore-lto-headers' "$APPLY_SCRIPT"
+grep -q 'linux-cachyos' "$APPLY_SCRIPT"
+grep -q 'linux-cachyos-headers' "$APPLY_SCRIPT"
+grep -q 'cpuidle\.governor=teo' "$DOTFILES/system/etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf"
+grep -q 'xe\.enable_fbc=1' "$DOTFILES/system/etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf"
+grep -q 'xe\.guc_log_level=0' "$DOTFILES/system/etc/limine-entry-tool.d/99-gpu-and-cpu-tuning.conf"
+grep -q 'BOOT_ORDER="linux-cachyos,' "$DOTFILES/system/etc/limine-entry-tool.d/zz-cachyos-boot-order.conf"
 grep -q 'clang' "$APPLY_SCRIPT"
 grep -q 'lld' "$APPLY_SCRIPT"
 grep -q 'llvm' "$APPLY_SCRIPT"
@@ -122,7 +126,10 @@ init_common_sysfs() {
     "$root/bus/pci/devices/0000:00:04.0/power" \
     "$root/bus/pci/devices/0000:00:08.0/power" \
     "$root/bus/pci/devices/0000:58:00.0/power" \
-    "$root/class/net/wlan0/wireless"
+    "$root/class/net/wlan0/wireless" \
+    "$root/module/workqueue/parameters" \
+    "$root/block/nvme0n1/queue" \
+    "$root/block/nvme0n1/device/power"
   printf 'Mains\n' > "$root/class/power_supply/AC/type"
   printf '0\n' > "$root/class/power_supply/AC/online"
   printf 'active\n' > "$root/devices/system/cpu/intel_pstate/status"
@@ -132,6 +139,10 @@ init_common_sysfs() {
   printf 'auto\n' > "$root/bus/pci/devices/0000:00:04.0/power/control"
   printf 'on\n' > "$root/bus/pci/devices/0000:00:08.0/power/control"
   printf 'on\n' > "$root/bus/pci/devices/0000:58:00.0/power/control"
+  printf 'Y\n' > "$root/module/workqueue/parameters/power_efficient"
+  printf '[none] mq-deadline kyber adios bfq \n' > "$root/block/nvme0n1/queue/scheduler"
+  printf '1\n' > "$root/block/nvme0n1/queue/iostats"
+  printf '15000\n' > "$root/block/nvme0n1/device/power/pm_qos_latency_tolerance_us"
 }
 
 run_tuner() {
@@ -158,17 +169,27 @@ assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:00:08.0/power/control")" "auto" "xe 
 assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:58:00.0/power/control")" "auto" "xe power-saver 58:00.0"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/power_profile")" "power_saving" "xe power-saver power_profile"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/min_freq")" "100" "xe power-saver min_freq"
+assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "Y" "xe power-saver wq"
+assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "adios" "xe power-saver nvme adios"
 assert_eq "$(<"$TMP_ROOT/iw_xe.log")" "dev wlan0 set power_save on" "xe power-saver wifi"
 
 run_tuner "$SYS_XE" "balanced" "$TMP_ROOT/iw_xe.log"
 assert_eq "$(<"$SYS_XE/bus/pci/devices/0000:00:04.0/power/control")" "on" "xe balanced proc_thermal"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/power_profile")" "base" "xe balanced power_profile"
 assert_eq "$(<"$SYS_XE/class/drm/card0/device/tile0/gt0/freq0/min_freq")" "300" "xe balanced min_freq"
+assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "Y" "xe balanced wq"
+assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "adios" "xe balanced bat nvme adios"
 assert_eq "$(<"$TMP_ROOT/iw_xe.log")" "dev wlan0 set power_save off" "xe balanced wifi"
 
-# Case B: i915 GPU fallback
+printf '1\n' > "$SYS_XE/class/power_supply/AC/online"
+run_tuner "$SYS_XE" "performance" "$TMP_ROOT/iw_xe.log"
+assert_eq "$(<"$SYS_XE/module/workqueue/parameters/power_efficient")" "N" "xe performance ac wq"
+assert_eq "$(<"$SYS_XE/block/nvme0n1/queue/scheduler")" "none" "xe performance ac nvme none"
+
+# Case B: i915 GPU fallback + kyber NVMe fallback when adios is absent
 SYS_I915="$TMP_ROOT/sys_i915"
 init_common_sysfs "$SYS_I915"
+printf '[none] mq-deadline kyber bfq \n' > "$SYS_I915/block/nvme0n1/queue/scheduler"
 mkdir -p "$SYS_I915/class/drm/card1" "$SYS_I915/class/drm/card1-DP-1"
 printf '300\n' > "$SYS_I915/class/drm/card1/gt_min_freq_mhz"
 printf '100\n' > "$SYS_I915/class/drm/card1/gt_RPn_freq_mhz"
@@ -179,6 +200,7 @@ assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:00:04.0/power/control")" "on" "i91
 assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:00:08.0/power/control")" "auto" "i915 power-saver 00:08.0"
 assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:58:00.0/power/control")" "auto" "i915 power-saver 58:00.0"
 assert_eq "$(<"$SYS_I915/class/drm/card1/gt_min_freq_mhz")" "100" "i915 power-saver gt_min_freq_mhz"
+assert_eq "$(<"$SYS_I915/block/nvme0n1/queue/scheduler")" "kyber" "i915 fallback nvme kyber"
 
 run_tuner "$SYS_I915" "balanced" "$TMP_ROOT/iw_i915.log"
 assert_eq "$(<"$SYS_I915/bus/pci/devices/0000:00:04.0/power/control")" "on" "i915 balanced proc_thermal"
