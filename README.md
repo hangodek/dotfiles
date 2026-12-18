@@ -10,7 +10,10 @@ Portable user-space dotfiles layered on top of **Omarchy 4.6+**, plus an opt-in 
 git clone https://github.com/hangodek/dotfiles.git ~/dotfiles
 bash ~/dotfiles/bootstrap.sh
 
-# Optional: kernel, LUKS, BBRv3, power-saver, and Panasonic fan tuning
+# User-space only (skip root system tuning, CachyOS repo/kernel, and packages)
+bash ~/dotfiles/bootstrap.sh --user-only
+
+# Or run system tuning standalone (CachyOS repo/kernel, LUKS, BBRv3, power-saver, Panasonic fan/keyd)
 sudo bash ~/dotfiles/system/apply-system-tuning.sh
 
 # Verify symlinks, Hyprland config, plugins, and system tuning tests
@@ -35,15 +38,15 @@ bash ~/dotfiles/tests/run-all-tests.sh
 ### Desktop, Browser, Audio & CLI (`config/` & `local/bin/`)
 
 - **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, and `Super + E` / resize bindings.
-- **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks. Requires `easyeffects` and `lsp-plugins-lv2`.
+- **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks (`easyeffects` and `lsp-plugins-lv2` are installed automatically by `system/apply-system-tuning.sh`).
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
 - **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `agyd`, `oc`, and `oca`.
 
-### Optional System Power & Hardware Tuning (`system/`)
+### System Power, Kernel & Hardware Tuning (`system/`)
 
-Applied via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`:
+Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles/system/apply-system-tuning.sh`):
 
-- **Kernel, GPU & Storage**: Prioritizes `linux-cachyos-bore-lto` (`x86-64-v4`) with `linux-omarchy` fallback, loads Intel `xe` in initramfs (`i915.force_probe=!9a49 xe.force_probe=9a49 xe.enable_psr=0`), enables `mitigations=off audit=0 nowatchdog`, adds `no-write-workqueue` on LUKS NVMe, and enables `tcp_bbr3` (`bbr` fallback).
+- **CachyOS Repo, Kernel, GPU & Storage**: Automatically configures CachyOS (`x86-64-v4`/`v3`) repositories in `/etc/pacman.conf` (right above `[core]`), syncs `/etc/pacman.d/mirrorlist`, installs `linux-cachyos-bore-lto` (+ headers, `clang`/`lld`/`llvm` for LTO DKMS builds) along with `easyeffects`, `lsp-plugins-lv2`, `aria2`, and `yt-dlp`, prioritizes `linux-cachyos-bore-lto` in Limine with `linux-omarchy` fallback, loads Intel `xe` in initramfs (`i915.force_probe=!9a49 xe.force_probe=9a49 xe.enable_psr=0`), enables `mitigations=off audit=0 nowatchdog`, adds `no-write-workqueue` on LUKS NVMe, and enables `tcp_bbr3` (`bbr` fallback).
 - **Dynamic Hardware Power Profiles (`han-power-tuning`)**: Triggered by `power-profiles-daemon` (`graphical.target`), `logind` wake, udev AC/battery/NVMe events, and NetworkManager link-up; also disables the unused internal LTE modem (`1199:9071`) and suspends idle PCI endpoints while keeping Intel DPTF (`0000:00:04.0`) active.
 
 | Profile | CPU (`intel_pstate`) | GPU (`xe` / `i915` fallback) | NVMe & PCIe ASPM | Wi-Fi & Audio |

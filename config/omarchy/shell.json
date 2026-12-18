@@ -1,6 +1,6 @@
 {
   "bar": {
-    "background": "opaque",
+    "background": "none",
     "layout": {
       "center": [
         {
@@ -79,12 +79,12 @@
           "id": "omarchy.tray"
         },
         {
-          "id": "han.system-monitor",
-          "barMode": "Temp"
+          "barMode": "Temp",
+          "id": "han.system-monitor"
         },
         {
-          "id": "han.power-control",
-          "barMode": "Compact"
+          "barMode": "Compact",
+          "id": "han.power-control"
         },
         {
           "id": "omarchy.camera"

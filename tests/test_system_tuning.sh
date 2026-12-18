@@ -24,7 +24,7 @@ assert_eq() {
 # 1. Verify bash/python/sudoers syntax across system scripts and this test.
 while IFS= read -r script; do
   bash -n "$script"
-done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh")
+done < <(grep -rl '^#!/.*bash' "$DOTFILES/system" "$DOTFILES/tests/test_system_tuning.sh" "$DOTFILES/bootstrap.sh")
 [[ -x "$CTL" ]]
 python3 -B -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$CTL"
 if command -v visudo >/dev/null 2>&1; then
@@ -79,6 +79,19 @@ grep -qx 'f4 = A-f4' "$KEYD_CONF"
 grep -qx 'f1 = C-A-f1' "$KEYD_CONF"
 grep -q 'install_panasonic_fn_lock' "$APPLY_SCRIPT"
 grep -q 'etc/keyd/default\.conf.*/etc/keyd/default\.conf' "$APPLY_SCRIPT"
+grep -q 'ensure_valid_pacman_keyring' "$APPLY_SCRIPT"
+grep -q 'install_cachyos_repo_and_packages' "$APPLY_SCRIPT"
+grep -q 'linux-cachyos-bore-lto' "$APPLY_SCRIPT"
+grep -q 'linux-cachyos-bore-lto-headers' "$APPLY_SCRIPT"
+grep -q 'clang' "$APPLY_SCRIPT"
+grep -q 'lld' "$APPLY_SCRIPT"
+grep -q 'llvm' "$APPLY_SCRIPT"
+grep -q 'dkms autoinstall' "$APPLY_SCRIPT"
+grep -q 'easyeffects' "$APPLY_SCRIPT"
+grep -q 'lsp-plugins-lv2' "$APPLY_SCRIPT"
+grep -q 'aria2' "$APPLY_SCRIPT"
+grep -q 'apply-system-tuning\.sh' "$DOTFILES/bootstrap.sh"
+grep -q 'HAN_SKIP_SYSTEM_TUNING' "$DOTFILES/bootstrap.sh"
 
 # 3. Verify han-power-tuning against mock sysfs fixtures without host D-Bus.
 TMP_ROOT="$(mktemp -d)"
@@ -285,5 +298,52 @@ if (( EUID != 0 )); then
 fi
 rm -f "$SYS_RAPL/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw"
 assert_fail "missing sysfs constraint" env HAN_SYSFS_ROOT="$SYS_RAPL" "$CTL" set-tdp 15000000 40000000
+
+# 5. Verify configure_cachyos_pacman_conf against mock pacman.conf fixtures.
+PACMAN_CONF_V4="$TMP_ROOT/pacman_v4.conf"
+cat > "$PACMAN_CONF_V4" <<'EOF'
+[options]
+Architecture = x86_64
+
+[omarchy]
+Server = https://pkgs.omarchy.org/stable/$arch
+
+[core]
+Include = /etc/pacman.d/mirrorlist
+
+[extra]
+Include = /etc/pacman.d/mirrorlist
+EOF
+
+(
+  HAN_APPLY_LIB_ONLY=1
+  # shellcheck disable=SC1090
+  source "$APPLY_SCRIPT"
+  configure_cachyos_pacman_conf "$PACMAN_CONF_V4" "v4"
+  # Re-running must be a no-op.
+  configure_cachyos_pacman_conf "$PACMAN_CONF_V4" "v4"
+)
+
+python3 -B - "$PACMAN_CONF_V4" <<'PY'
+import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "Architecture = auto\n" in text
+assert text.count("[cachyos-v4]") == 1
+assert text.count("[cachyos]") == 1
+assert text.index("[omarchy]") < text.index("[cachyos-v4]") < text.index("[core]")
+assert "Include = /etc/pacman.d/cachyos-v4-mirrorlist" in text
+assert pathlib.Path(sys.argv[1] + ".bak").is_file()
+PY
+
+PACMAN_CONF_V3="$TMP_ROOT/pacman_v3.conf"
+cp "$TMP_ROOT/pacman_v4.conf.bak" "$PACMAN_CONF_V3"
+(
+  HAN_APPLY_LIB_ONLY=1
+  # shellcheck disable=SC1090
+  source "$APPLY_SCRIPT"
+  configure_cachyos_pacman_conf "$PACMAN_CONF_V3" "v3"
+)
+grep -qx '\[cachyos-v3\]' "$PACMAN_CONF_V3"
+grep -qx 'Include = /etc/pacman.d/cachyos-v3-mirrorlist' "$PACMAN_CONF_V3"
 
 echo "System tuning tests passed!"

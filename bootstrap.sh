@@ -1,9 +1,26 @@
 #!/bin/bash
 # Han's Omarchy 4.6+ & Hyprland Dotfiles Restorer
-# Clean user-space restore without modifying /usr/share/omarchy or system audio/kernel packages.
-# Usage: ./bootstrap.sh
+# Restores user-space configs and, unless --user-only or HAN_SKIP_SYSTEM_TUNING=1 is set,
+# invokes system/apply-system-tuning.sh for CachyOS repo/kernel, audio/CLI packages, and hardware tuning.
+# Usage: ./bootstrap.sh [--user-only]
 
 set -euo pipefail
+
+for arg in "$@"; do
+  case "$arg" in
+    --user-only)
+      HAN_SKIP_SYSTEM_TUNING=1
+      ;;
+    -h|--help)
+      echo "Usage: $0 [--user-only]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_USER="${SUDO_USER:-$(id -un)}"
@@ -116,7 +133,11 @@ if [[ -d "$DOTFILES/config/systemd/user" ]]; then
       echo "    linked systemd/user/$base"
       if command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload >/dev/null 2>&1 || true
-        systemctl --user enable "$base" >/dev/null 2>&1 || true
+        if [[ "$base" == "easyeffects.service" ]] && command -v easyeffects >/dev/null 2>&1; then
+          systemctl --user enable --now "$base" >/dev/null 2>&1 || true
+        else
+          systemctl --user enable "$base" >/dev/null 2>&1 || true
+        fi
       fi
     fi
   done
@@ -174,6 +195,30 @@ if [[ -x "$TARGET_HOME/.local/bin/han-spotify-bridge-install" && -d "$DOTFILES/c
     bridge_args+=(--no-sudo)
   fi
   "$TARGET_HOME/.local/bin/han-spotify-bridge-install" "${bridge_args[@]}"
+fi
+
+if [[ ${HAN_SKIP_SYSTEM_TUNING:-0} != "1" && -f "$DOTFILES/system/apply-system-tuning.sh" ]]; then
+  echo "--> Applying system-level tuning (CachyOS repo/kernel, packages, hardware tuning)..."
+  if (( EUID == 0 )); then
+    bash "$DOTFILES/system/apply-system-tuning.sh"
+  elif [[ -t 0 ]] || sudo -n true >/dev/null 2>&1; then
+    sudo bash "$DOTFILES/system/apply-system-tuning.sh"
+  else
+    echo "    Skipped system tuning (non-interactive shell without passwordless sudo)."
+    echo "    Run manually: sudo bash \"$DOTFILES/system/apply-system-tuning.sh\""
+  fi
+fi
+
+if command -v systemctl >/dev/null 2>&1 && command -v easyeffects >/dev/null 2>&1 && [[ -f "$TARGET_HOME/.config/systemd/user/easyeffects.service" ]]; then
+  if (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
+    su_uid=$(id -u "$SUDO_USER" 2>/dev/null || true)
+    if [[ -n "$su_uid" && -S "/run/user/${su_uid}/bus" ]]; then
+      sudo -u "$SUDO_USER" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${su_uid}/bus" \
+        systemctl --user enable --now easyeffects.service >/dev/null 2>&1 || true
+    fi
+  else
+    systemctl --user enable --now easyeffects.service >/dev/null 2>&1 || true
+  fi
 fi
 
 echo "--> Reloading session components..."
