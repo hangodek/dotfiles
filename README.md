@@ -32,6 +32,7 @@ bash ~/dotfiles/tests/run-all-tests.sh
 
 - **`han.adzan`**: Offline prayer countdown (`Kemenag RI`, `MUIS`, `MWL`, etc.) in `centerEnd`, Opus adzan playback (`pw-play`), pre-adzan desktop notifications, and optional blurred pre-adzan lock (`T-5m` to `T+5m`).
 - **`han.agy-accounts`**: Antigravity (`agy`) multi-account switcher in `right` backed by GNOME Keyring, quota bars, and layout-preserving terminal restart/resume.
+- **`han.bettercap`**: Bettercap LAN device manager, live event/log viewer, and module controller in `right` with kinetic `SmoothWheel` scrolling, scroll-anchor preservation across polls, expandable per-device target actions (`Sniff IP`, `ARP Spoof`, `Filter Log`, persistent MAC `Alias`, inline `$IP`/`$MAC` command runner), configurable `ModuleCard` panels (`net.sniff`, `arp.spoof`, `http.proxy`, `dns.proxy`, `dns.spoof`), on-demand log fetching, `Rescan` (`net.clear`) with `last_seen` stale badges, offline Apple model DB (`DeviceDb.js`, 987 IDs from `appledb.dev`), offline IEEE OUI fallback (`oui.tsv`, 40,734 prefixes, 0 KB idle RAM), and sudo-less background daemon launch after one-time `sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/bettercap`.
 - **`han.break`**: Two-tier eye/recovery break timer (`20m/25s` and `50m/10m`) in `centerBegin` with Wayland `IdleMonitor` pause/reset, MPRIS pause, and prayer coordination.
 - **`han.fullwidth`**: Top-bar indicator in `centerBegin` shown whenever the active window is maximized (`Super + E`).
 - **`han.idle-suspend`**: Headless `service` plugin that runs `systemctl suspend` after 20 minutes idle on battery (`batteryTimeoutSeconds: 1200`, off on AC via `acTimeoutSeconds: 0` in `shell.json`) while respecting `stay-awake`, `suspend-off`, and Wayland/`ScreenSaver` idle inhibitors.
@@ -124,6 +125,7 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   │   └── plugins/
 │   │       ├── han.adzan/
 │   │       ├── han.agy-accounts/
+│   │       ├── han.bettercap/
 │   │       ├── han.break/
 │   │       ├── han.fullwidth/
 │   │       ├── han.idle-suspend/

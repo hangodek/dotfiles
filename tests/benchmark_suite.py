@@ -67,7 +67,7 @@ def main():
         print(f"{FAIL} hyprctl configerrors:\n{res.stdout}{res.stderr}")
         failures += 1
 
-    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify", "han.idle-suspend", "han.power-control"):
+    for plugin_name in ("han.fullwidth", "han.agy-accounts", "han.system-monitor", "han.adzan", "han.break", "han.spotify", "han.idle-suspend", "han.power-control", "han.bettercap"):
         plugin_dir = os.path.join(HOME, ".config/omarchy/plugins", plugin_name)
         p_res = subprocess.run(["omarchy", "plugin", "validate", plugin_dir], capture_output=True, text=True)
         if p_res.returncode == 0:

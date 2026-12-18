@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "id": "han.bettercap",
+  "name": "Bettercap",
+  "version": "1.0.0",
+  "author": "han",
+  "license": "MIT",
+  "description": "Quick LAN device list and Bettercap REST API command runner.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Bettercap",
+    "description": "List discovered LAN devices and run Bettercap commands from the bar.",
+    "category": "Network",
+    "aliases": ["bettercap", "lan", "devices", "network"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "apiUrl": "http://127.0.0.1:8081",
+      "uiUrl": "http://127.0.0.1",
+      "apiUser": "user",
+      "apiPass": "pass",
+      "interfaceName": "wlp0s20f3",
+      "refreshSeconds": 3
+    },
+    "schema": [
+      {
+        "key": "apiUrl",
+        "type": "string",
+        "label": "REST API URL",
+        "defaultValue": "http://127.0.0.1:8081"
+      },
+      {
+        "key": "uiUrl",
+        "type": "string",
+        "label": "Web UI URL",
+        "defaultValue": "http://127.0.0.1"
+      },
+      {
+        "key": "apiUser",
+        "type": "string",
+        "label": "API Username",
+        "defaultValue": "user"
+      },
+      {
+        "key": "apiPass",
+        "type": "string",
+        "label": "API Password",
+        "defaultValue": "pass"
+      },
+      {
+        "key": "interfaceName",
+        "type": "string",
+        "label": "Network Interface",
+        "defaultValue": "wlp0s20f3"
+      },
+      {
+        "key": "refreshSeconds",
+        "type": "integer",
+        "label": "Refresh interval while open (seconds)",
+        "min": 1,
+        "max": 30,
+        "step": 1,
+        "defaultValue": 3
+      }
+    ]
+  }
+}

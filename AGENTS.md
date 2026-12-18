@@ -68,6 +68,7 @@
 │   │   └── plugins/
 │   │       ├── han.adzan/       # Prayer countdown, adzan audio, and blurred pre-adzan lock
 │   │       ├── han.agy-accounts/ # Antigravity (agy) account switcher & auto-resume plugin
+│   │       ├── han.bettercap/   # Bettercap LAN device list, log viewer, module cards, and bg launcher
 │   │       ├── han.break/       # Two-tier eye/long break overlay with Wayland IdleMonitor reset
 │   │       ├── han.fullwidth/   # Native Quickshell bar widget for Super+E indicator
 │   │       ├── han.idle-suspend/ # Battery idle auto-suspend service respecting stay-awake & inhibitors
