@@ -23,7 +23,8 @@
       "apiUser": "user",
       "apiPass": "pass",
       "interfaceName": "wlp0s20f3",
-      "refreshSeconds": 3
+      "refreshSeconds": 3,
+      "ecoMode": true
     },
     "schema": [
       {
@@ -64,6 +65,12 @@
         "max": 30,
         "step": 1,
         "defaultValue": 3
+      },
+      {
+        "key": "ecoMode",
+        "type": "boolean",
+        "label": "Eco mode (throttle probes & pause active probing when popup closes)",
+        "defaultValue": true
       }
     ]
   }

@@ -21,6 +21,7 @@ BarWidget {
   property string apiPass: "pass"
   property string interfaceName: "wlp0s20f3"
   property int refreshSeconds: 3
+  property bool ecoMode: true
 
   // Runtime state (avoid colliding with Item properties like state/enabled/visible)
   property bool popupOpen: false
@@ -56,6 +57,8 @@ BarWidget {
   property string bgCapStatus: "unknown" // "unknown" | "ready" | "needs_bind" | "missing"
   property bool bgStarting: false
   property int bgStartAttempts: 0
+  property bool ecoPausedProbe: false
+  property bool ecoAppliedOnce: false
   readonly property string setupCapCmd: "sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/bettercap"
 
   // Selected target device, expanded module card, and ARP restart debounce
@@ -244,6 +247,9 @@ BarWidget {
     root.arpTargetIp = ""
     root.pendingArpCmd = ""
     root.cfgDraftInitialized = false
+    root.ecoPausedProbe = false
+    root.ecoAppliedOnce = false
+    ecoPauseTimer.stop()
     arpRestartTimer.stop()
   }
 
@@ -600,6 +606,65 @@ BarWidget {
     }
   }
 
+  function applyEcoBaseline() {
+    if (!root.ecoMode || !root.isConnected || root.ecoAppliedOnce) return
+    root.ecoAppliedOnce = true
+    var cmds = [
+      "events.ignore zeroconf.browsing",
+      "set net.probe.throttle 100"
+    ]
+    if (Boolean(root.modules["zerogod"])) {
+      cmds.push("zerogod.discovery off")
+    }
+    root.runCommand(cmds.join("; "), true)
+  }
+
+  function pauseIdleProbing() {
+    if (!root.ecoMode || root.popupOpen || !root.isConnected) return
+    // Keep probing untouched while active capture/MITM modules are running.
+    if (Boolean(root.modules["net.sniff"]) || Boolean(root.modules["arp.spoof"])) return
+    var cmds = []
+    if (Boolean(root.modules["net.probe"])) {
+      cmds.push("net.probe off")
+      root.setPendingModule("net.probe", false, 1800)
+      root.ecoPausedProbe = true
+    }
+    if (Boolean(root.modules["zerogod"])) {
+      cmds.push("zerogod.discovery off")
+      root.setPendingModule("zerogod", false, 1800)
+    }
+    if (cmds.length > 0) {
+      root.runCommand(cmds.join("; "), true)
+    }
+  }
+
+  function resumeIdleProbing() {
+    if (!root.ecoMode || !root.isConnected) return
+    if (root.ecoPausedProbe) {
+      root.ecoPausedProbe = false
+      if (!Boolean(root.modules["net.probe"])) {
+        root.setPendingModule("net.probe", true, 1800)
+        root.runCommand("set net.probe.throttle 100; net.probe on", true)
+      }
+    }
+  }
+
+  function toggleEcoMode() {
+    root.ecoMode = !root.ecoMode
+    if (root.ecoMode) {
+      root.ecoAppliedOnce = false
+      root.applyEcoBaseline()
+      root.setStatus(strings.t("msg.ecoOn"), false)
+    } else {
+      ecoPauseTimer.stop()
+      root.ecoPausedProbe = false
+      if (root.isConnected) {
+        root.runCommand("set net.probe.throttle 10", true)
+      }
+      root.setStatus(strings.t("msg.ecoOff"), false)
+    }
+  }
+
   function refreshAll() {
     root.fetchSession()
     // Only fetch large /api/events payloads while the Logs tab is actually open.
@@ -695,6 +760,7 @@ BarWidget {
         root.gatewayIp = parsed.gatewayIp
         root.gatewayVendor = parsed.gatewayVendor
         root.connStatus = "connected"
+        root.applyEcoBaseline()
         if (root.bgStarting) {
           root.bgStarting = false
           startupPollTimer.stop()
@@ -776,10 +842,10 @@ BarWidget {
     xhr.send()
   }
 
-  function runCommand(cmdText) {
+  function runCommand(cmdText, silent) {
     var cmd = Logic.cleanText(cmdText, 240)
     if (cmd === "") {
-      root.setStatus(strings.t("msg.emptyCmd"), true)
+      if (!silent) root.setStatus(strings.t("msg.emptyCmd"), true)
       return
     }
 
@@ -793,7 +859,7 @@ BarWidget {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
       if (xhr.status === 401 || xhr.status === 403) {
         root.connStatus = "auth_error"
-        root.setStatus(strings.t("status.authError"), true)
+        if (!silent) root.setStatus(strings.t("status.authError"), true)
         return
       }
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -801,12 +867,12 @@ BarWidget {
         try {
           var body = JSON.parse(xhr.responseText || "{}")
           if (body.error) {
-            root.setStatus(strings.t("msg.commandErr").arg(Logic.cleanText(body.error, 80)), true)
+            if (!silent) root.setStatus(strings.t("msg.commandErr").arg(Logic.cleanText(body.error, 80)), true)
             refreshSoonTimer.restart()
             return
           }
           if (body.success === false) {
-            root.setStatus(strings.t("msg.commandErr").arg(Logic.cleanText(body.msg || cmd, 80)), true)
+            if (!silent) root.setStatus(strings.t("msg.commandErr").arg(Logic.cleanText(body.msg || cmd, 80)), true)
             refreshSoonTimer.restart()
             return
           }
@@ -814,7 +880,7 @@ BarWidget {
             msg = Logic.cleanText(body.msg, 80)
           }
         } catch (e) {}
-        root.setStatus(strings.t("msg.commandOk").arg(msg), false)
+        if (!silent) root.setStatus(strings.t("msg.commandOk").arg(msg), false)
         refreshSoonTimer.restart()
       } else {
         var errText = xhr.status === 0 ? strings.t("status.offline") : ("HTTP " + xhr.status)
@@ -829,13 +895,13 @@ BarWidget {
             errText = Logic.cleanText(errRaw, 96)
           }
         }
-        root.setStatus(strings.t("msg.commandErr").arg(errText), true)
+        if (!silent) root.setStatus(strings.t("msg.commandErr").arg(errText), true)
         refreshSoonTimer.restart()
       }
     }
 
     xhr.ontimeout = function() {
-      root.setStatus(strings.t("msg.timeout"), true)
+      if (!silent) root.setStatus(strings.t("msg.timeout"), true)
     }
 
     xhr.send(JSON.stringify({ cmd: cmd }))
@@ -871,14 +937,19 @@ BarWidget {
 
   function startBettercapBackground() {
     var iface = Logic.isSafeInterfaceName(root.interfaceName) ? root.interfaceName : "wlp0s20f3"
+    var evalExpr = root.ecoMode
+      ? "events.ignore zeroconf.browsing; set net.probe.throttle 100"
+      : "events.ignore zeroconf.browsing"
     startProcess.command = [
       "sh", "-c",
-      'mkdir -p "$HOME/.cache" && setsid -f bettercap -iface "$1" -caplet http-ui -no-colors -silent </dev/null >"$HOME/.cache/han-bettercap.log" 2>&1',
+      'mkdir -p "$HOME/.cache" && setsid -f bettercap -iface "$1" -no-history -caplet http-ui -eval "$2" -no-colors -silent </dev/null >"$HOME/.cache/han-bettercap.log" 2>&1',
       "sh",
-      iface
+      iface,
+      evalExpr
     ]
     startProcess.running = false
     startProcess.running = true
+    root.ecoAppliedOnce = false
     root.bgStarting = true
     root.bgStartAttempts = 0
     startupPollTimer.restart()
@@ -886,10 +957,38 @@ BarWidget {
   }
 
   function stopBettercapDaemon() {
+    var cleanupCmds = []
+    var needGrace = false
+    if (Boolean(root.modules["arp.spoof"])) {
+      cleanupCmds.push("arp.spoof off")
+      needGrace = true
+    }
+    if (Boolean(root.modules["net.sniff"])) cleanupCmds.push("net.sniff off")
+    if (Boolean(root.modules["net.probe"])) cleanupCmds.push("net.probe off")
+    if (Boolean(root.modules["zerogod"])) cleanupCmds.push("zerogod.discovery off")
+
     root.setStatus(strings.t("msg.stopping"), false)
-    root.runCommand("arp.spoof off; net.sniff off; quit")
     root.bgStarting = false
     startupPollTimer.stop()
+    ecoPauseTimer.stop()
+    arpRestartTimer.stop()
+    root.pendingArpCmd = ""
+
+    if (cleanupCmds.length > 0) {
+      root.runCommand(cleanupCmds.join("; "), true)
+      stopDaemonTimer.interval = needGrace ? 700 : 250
+      stopDaemonTimer.restart()
+    } else {
+      root.terminateBettercapProcess()
+    }
+  }
+
+  function terminateBettercapProcess() {
+    stopProcess.command = ["sh", "-c", 'pkill -TERM -u "$(id -un)" -x bettercap']
+    stopProcess.running = false
+    stopProcess.running = true
+    root.connStatus = "offline"
+    root.clearConnectionState()
     refreshSoonTimer.restart()
   }
 
@@ -1247,6 +1346,12 @@ BarWidget {
   Process { id: copyProcess }
   Process { id: openUiProcess }
   Process { id: startProcess }
+  Process {
+    id: stopProcess
+    onExited: {
+      refreshSoonTimer.restart()
+    }
+  }
 
   Process {
     id: deepProbeProcess
@@ -1392,12 +1497,31 @@ BarWidget {
     onTriggered: root.statusMessage = ""
   }
 
+  Timer {
+    id: ecoPauseTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.pauseIdleProbing()
+  }
+
+  Timer {
+    id: stopDaemonTimer
+    interval: 250
+    repeat: false
+    onTriggered: root.terminateBettercapProcess()
+  }
+
   onPopupOpenChanged: {
     if (root.popupOpen) {
+      ecoPauseTimer.stop()
       if (!root.isConnected) root.checkCapabilities()
+      else root.resumeIdleProbing()
       root.refreshAll()
     } else {
       root.stopAllScrollAnimations()
+      if (root.ecoMode && root.isConnected) {
+        ecoPauseTimer.restart()
+      }
     }
   }
 
@@ -1488,6 +1612,13 @@ BarWidget {
         }
 
         Item { Layout.fillWidth: true }
+
+        ActionChip {
+          visible: root.isConnected
+          label: strings.t("action.eco")
+          active: root.ecoMode
+          onClicked: root.toggleEcoMode()
+        }
 
         ActionChip {
           label: strings.t("action.refresh")
