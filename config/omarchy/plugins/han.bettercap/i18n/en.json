@@ -14,8 +14,10 @@
   "status.stopped": "OFF",
   "status.idle": "idle %1",
   "status.starting": "Starting…",
+  "status.probing": "Probing…",
   "action.refresh": "Refresh",
   "action.rescan": "Rescan",
+  "action.deepProbe": "Deep Probe",
   "action.openUi": "Web UI",
   "action.start": "Start Bettercap",
   "action.startBg": "Start Background",
@@ -94,5 +96,7 @@
   "msg.emptyCmd": "Enter a command first",
   "msg.invalidTarget": "Invalid IP address",
   "msg.filteredLogs": "Filtering logs for %1",
+  "msg.probing": "Running multi-protocol probe (mDNS/SSDP/WSD/NBNS/PTR/HTTP/RTSP)…",
+  "msg.probeDone": "Deep probe complete: %1 device(s) enriched",
   "device.privateMac": "Private MAC (randomized)"
 }

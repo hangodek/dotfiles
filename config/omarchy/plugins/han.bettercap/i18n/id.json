@@ -14,8 +14,10 @@
   "status.stopped": "OFF",
   "status.idle": "idle %1",
   "status.starting": "Memulai…",
+  "status.probing": "Memindai…",
   "action.refresh": "Muat Ulang",
   "action.rescan": "Rescan",
+  "action.deepProbe": "Deep Probe",
   "action.openUi": "Web UI",
   "action.start": "Jalankan Bettercap",
   "action.startBg": "Jalan di Background",
@@ -94,5 +96,7 @@
   "msg.emptyCmd": "Masukkan perintah terlebih dahulu",
   "msg.invalidTarget": "Alamat IP tidak valid",
   "msg.filteredLogs": "Memfilter log untuk %1",
+  "msg.probing": "Menjalankan probe multi-protokol (mDNS/SSDP/WSD/NBNS/PTR/HTTP/RTSP)…",
+  "msg.probeDone": "Deep probe selesai: %1 perangkat diperkaya",
   "device.privateMac": "MAC acak (Private)"
 }

@@ -33,8 +33,11 @@ BarWidget {
   property var pendingModuleStates: ({})
   property var ouiCache: ({})
   property var hostStaleMap: ({})
+  property var deviceHints: ({})
+  property bool probeBusy: false
   property bool ouiBusy: false
   readonly property string ouiDbPath: decodeURIComponent(String(Qt.resolvedUrl("oui.tsv")).replace(/^file:\/\//, ""))
+  readonly property string probeScriptPath: decodeURIComponent(String(Qt.resolvedUrl("probe_device.py")).replace(/^file:\/\//, ""))
   property string ifaceName: ""
   property string ifaceIp: ""
   property string gatewayIp: ""
@@ -417,6 +420,69 @@ BarWidget {
     ouiLookupProcess.running = true
   }
 
+  function mergeDeviceHints(newHints) {
+    if (!newHints || typeof newHints !== "object") return
+    var next = ({})
+    for (var k in root.deviceHints) next[k] = root.deviceHints[k]
+    var count = 0
+    for (var ip in newHints) {
+      var incoming = newHints[ip]
+      if (!incoming || typeof incoming !== "object") continue
+      var prev = next[ip] || { name: "", model: "", vendor: "", os: "", services: [], sources: [] }
+      var model = incoming.model ? Logic.cleanText(incoming.model, 48) : (prev.model || "")
+      var decoded = model !== "" ? Logic.lookupAppleModel(model) : ""
+      if (decoded !== "") model = decoded
+      var services = (prev.services || []).slice()
+      var inSvcs = Array.isArray(incoming.services) ? incoming.services : []
+      for (var i = 0; i < inSvcs.length; i++) {
+        if (services.indexOf(inSvcs[i]) === -1 && services.length < 6) services.push(inSvcs[i])
+      }
+      var sources = (prev.sources || []).slice()
+      var inSrcs = Array.isArray(incoming.sources) ? incoming.sources : []
+      for (var j = 0; j < inSrcs.length; j++) {
+        if (sources.indexOf(inSrcs[j]) === -1 && sources.length < 6) sources.push(inSrcs[j])
+      }
+      next[ip] = {
+        name: (incoming.name && !prev.name) ? Logic.cleanText(incoming.name, 48) : (prev.name || Logic.cleanText(incoming.name, 48)),
+        model: model,
+        vendor: incoming.vendor ? Logic.cleanText(incoming.vendor, 32) : (prev.vendor || ""),
+        os: incoming.os ? Logic.cleanText(incoming.os, 28) : (prev.os || ""),
+        services: services,
+        sources: sources
+      }
+      count++
+    }
+    root.deviceHints = next
+    return count
+  }
+
+  function runDeepProbe(singleIp) {
+    if (root.probeBusy) return
+    var ips = []
+    if (singleIp && Logic.isSafeIp(singleIp) && singleIp.indexOf(":") === -1) {
+      ips.push(singleIp)
+    } else {
+      if (root.gatewayIp && Logic.isSafeIp(root.gatewayIp) && root.gatewayIp.indexOf(":") === -1) {
+        ips.push(root.gatewayIp)
+      }
+      for (var i = 0; i < root.hosts.length && ips.length < 48; i++) {
+        var ip = String(root.hosts[i].ip || "")
+        if (Logic.isSafeIp(ip) && ip.indexOf(":") === -1 && ips.indexOf(ip) === -1) {
+          ips.push(ip)
+        }
+      }
+    }
+    root.probeBusy = true
+    root.setStatus(strings.t("msg.probing"), false)
+    // Also grab passive clues from recent events once during Deep Probe.
+    if (root.isConnected && !root.eventsBusy) {
+      root.fetchEvents()
+    }
+    deepProbeProcess.command = ["python3", root.probeScriptPath].concat(ips)
+    deepProbeProcess.running = false
+    deepProbeProcess.running = true
+  }
+
   function deviceKey(host) {
     if (!host) return ""
     return String(host.ip || host.mac || "")
@@ -697,6 +763,10 @@ BarWidget {
         root.logRestoring = true
         root.lastEventsSig = evSig
         root.events = parsedEvents
+        var evHints = Logic.extractEventHints(parsedEvents)
+        if (Object.keys(evHints).length > 0) {
+          root.mergeDeviceHints(evHints)
+        }
         Qt.callLater(root.restoreLogScroll)
       } catch (e) {}
     }
@@ -1179,6 +1249,29 @@ BarWidget {
   Process { id: startProcess }
 
   Process {
+    id: deepProbeProcess
+    stdout: StdioCollector {
+      onStreamFinished: {
+        root.probeBusy = false
+        var raw = String(this.text || "").trim()
+        if (raw === "") {
+          root.setStatus(strings.t("msg.probeDone").arg("0"), false)
+          return
+        }
+        try {
+          var parsed = JSON.parse(raw)
+          var byIp = parsed && parsed.byIp ? parsed.byIp : {}
+          var found = root.mergeDeviceHints(byIp) || 0
+          root.setStatus(strings.t("msg.probeDone").arg(Commons.I18n.formatNumber(found)), false)
+        } catch (e) {
+          root.setStatus(strings.t("msg.commandErr").arg("probe parse error"), true)
+        }
+      }
+    }
+    onExited: root.probeBusy = false
+  }
+
+  Process {
     id: ouiLookupProcess
     stdout: StdioCollector {
       onStreamFinished: {
@@ -1591,6 +1684,12 @@ BarWidget {
             }
 
             ActionChip {
+              label: root.probeBusy ? strings.t("status.probing") : strings.t("action.deepProbe")
+              active: root.probeBusy
+              onClicked: root.runDeepProbe("")
+            }
+
+            ActionChip {
               label: strings.t("action.rescan")
               onClicked: root.rescanDevices()
             }
@@ -1659,6 +1758,10 @@ BarWidget {
                 readonly property bool isExpanded: root.expandedDeviceKey !== "" && root.expandedDeviceKey === deviceRow.rowKey
                 readonly property string staleText: root.hostStaleMap[deviceRow.rowKey] || ""
                 readonly property bool isStale: deviceRow.staleText !== ""
+                readonly property var hint: root.deviceHints[deviceRow.modelData.ip] || null
+                readonly property string hintBadge: deviceRow.hint
+                  ? (deviceRow.hint.model || deviceRow.hint.os || (deviceRow.hint.services && deviceRow.hint.services.length > 0 ? deviceRow.hint.services[0] : ""))
+                  : ""
                 readonly property bool hasSafeIp: Logic.isSafeIp(deviceRow.modelData.ip)
                 readonly property bool hasSafeMac: Logic.isSafeMac(deviceRow.modelData.mac)
                 readonly property bool isSniffTarget: deviceRow.hasSafeIp && Boolean(root.modules["net.sniff"]) && root.sniffTargetIp === deviceRow.modelData.ip
@@ -1724,17 +1827,19 @@ BarWidget {
                         Item { visible: deviceRow.modelData.hostname === ""; Layout.fillWidth: true }
 
                         Rectangle {
-                          visible: Boolean(deviceRow.modelData.modelLabel)
+                          visible: Boolean(deviceRow.modelData.modelLabel) || deviceRow.hintBadge !== ""
                           radius: Style.cornerRadius
                           implicitHeight: Style.space(16)
                           implicitWidth: modelBadgeText.implicitWidth + Style.space(8)
-                          color: Qt.rgba(0.35, 0.72, 1.0, 0.20)
+                          color: deviceRow.modelData.modelLabel
+                            ? Qt.rgba(0.35, 0.72, 1.0, 0.22)
+                            : Qt.rgba(0.45, 0.85, 0.72, 0.18)
 
                           PlainText {
                             id: modelBadgeText
                             anchors.centerIn: parent
-                            text: deviceRow.modelData.modelLabel || ""
-                            font.bold: true
+                            text: deviceRow.modelData.modelLabel || deviceRow.hintBadge
+                            font.bold: Boolean(deviceRow.modelData.modelLabel)
                             font.pixelSize: Math.max(8, Style.font.caption - 2)
                           }
                         }
@@ -1807,11 +1912,16 @@ BarWidget {
                         PlainText {
                           Layout.fillWidth: true
                           elide: Text.ElideRight
-                          opacity: (deviceRow.modelData.vendorShort || "") !== "" ? 0.62 : 0.42
+                          opacity: (deviceRow.modelData.vendorShort || "") !== "" ? 0.62 : 0.45
                           font.pixelSize: Math.max(9, Style.font.caption - 1)
-                          text: (deviceRow.modelData.vendorShort || "") !== ""
-                            ? deviceRow.modelData.vendorShort
-                            : (deviceRow.modelData.randomizedMac ? strings.t("device.privateMac") : "")
+                          text: {
+                            var vs = deviceRow.modelData.vendorShort || ""
+                            var h = deviceRow.hint
+                            if (vs !== "") return vs
+                            if (h && h.vendor) return (deviceRow.modelData.randomizedMac ? (strings.t("device.privateMac") + " · ") : "") + h.vendor
+                            if (deviceRow.modelData.randomizedMac) return strings.t("device.privateMac")
+                            return ""
+                          }
                         }
 
                         PlainText {
@@ -1868,16 +1978,24 @@ BarWidget {
                     }
 
                     PlainText {
-                      visible: Boolean(deviceRow.modelData.rawModel || deviceRow.modelData.vendor || deviceRow.modelData.portsText)
+                      visible: Boolean(deviceRow.modelData.rawModel || deviceRow.modelData.vendor || deviceRow.modelData.portsText || deviceRow.hint)
                       width: parent.width - parent.leftPadding - parent.rightPadding
                       wrapMode: Text.WordWrap
-                      opacity: 0.6
+                      opacity: 0.62
                       font.pixelSize: Math.max(8, Style.font.caption - 2)
                       text: {
                         var parts = []
                         if (deviceRow.modelData.rawModel) parts.push("model: " + deviceRow.modelData.rawModel)
                         if (deviceRow.modelData.vendor) parts.push(deviceRow.modelData.vendor)
                         if (deviceRow.modelData.portsText) parts.push("ports: " + deviceRow.modelData.portsText)
+                        var h = deviceRow.hint
+                        if (h) {
+                          if (h.name) parts.push("name: " + h.name)
+                          if (h.model) parts.push("hint: " + h.model)
+                          if (h.os && h.os !== h.model) parts.push("os: " + h.os)
+                          if (h.services && h.services.length > 0) parts.push("svc: " + h.services.join(", "))
+                          if (h.sources && h.sources.length > 0) parts.push("via: " + h.sources.join(","))
+                        }
                         return parts.join(" · ")
                       }
                     }
@@ -1922,6 +2040,13 @@ BarWidget {
                         visible: deviceRow.hasSafeMac
                         label: strings.t("action.copyMac")
                         onClicked: root.copyText(deviceRow.modelData.mac)
+                      }
+
+                      ActionChip {
+                        visible: deviceRow.hasSafeIp && deviceRow.modelData.ip.indexOf(":") === -1
+                        label: root.probeBusy ? strings.t("status.probing") : strings.t("action.deepProbe")
+                        active: root.probeBusy
+                        onClicked: root.runDeepProbe(deviceRow.modelData.ip)
                       }
 
                       ActionChip {

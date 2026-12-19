@@ -500,6 +500,94 @@ function countPrependedEvents(prevEvents, nextEvents) {
   return nextEvents.length
 }
 
+function extractEventHints(events) {
+  var out = {}
+  if (!Array.isArray(events)) return out
+
+  function ensure(ip) {
+    if (!out[ip]) {
+      out[ip] = { name: "", model: "", vendor: "", os: "", services: [], sources: [] }
+    }
+    return out[ip]
+  }
+
+  function addHint(ip, model, name, vendor, osHint, svc, src) {
+    if (!isSafeIp(ip)) return
+    var e = ensure(ip)
+    if (name && !e.name) e.name = cleanText(name, 48)
+    if (model && (!e.model || model.length > e.model.length)) e.model = cleanText(model, 48)
+    if (vendor && !e.vendor) e.vendor = cleanText(vendor, 32)
+    if (osHint && !e.os) e.os = cleanText(osHint, 28)
+    if (svc && e.services.indexOf(svc) === -1 && e.services.length < 5) e.services.push(svc)
+    if (src && e.sources.indexOf(src) === -1 && e.sources.length < 5) e.sources.push(src)
+  }
+
+  for (var i = 0; i < events.length; i++) {
+    var ev = events[i]
+    if (!ev || !ev.message) continue
+    var msg = String(ev.message)
+    var tag = String(ev.tag || "").toLowerCase()
+
+    // Try extracting a LAN IPv4 from the event summary message
+    var ipMatch = msg.match(/\b((?:10|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3})\b/)
+    if (!ipMatch) continue
+    var ip = ipMatch[1]
+
+    // 1. HTTP User-Agent hints (exact Android model or iOS/Windows/macOS version)
+    var uaAndroid = msg.match(/Android\s+(\d+(?:\.\d+)?)\s*;\s*([^;)\]]{2,36})/i)
+    if (uaAndroid) {
+      var cand = cleanText(uaAndroid[2].replace(/\s*Build\/.*$/i, "").trim(), 36)
+      var ver = "Android " + uaAndroid[1]
+      var isGeneric = /^(linux|u|k|mobile|wv|en[-_][a-z]{2}|id[-_][a-z]{2})$/i.test(cand)
+      addHint(ip, isGeneric ? "" : cand, "", "", ver, "", "ua")
+      continue
+    }
+    var uaIos = msg.match(/(iPhone|iPad)(?:;[^)]*?OS\s+([0-9_]+))?/i)
+    if (uaIos && tag.indexOf("http") !== -1) {
+      var iosVer = uaIos[2] ? ("iOS " + uaIos[2].replace(/_/g, ".")) : "iOS"
+      addHint(ip, uaIos[1], "", "Apple", iosVer, "", "ua")
+      continue
+    }
+
+    // 2. DHCP Option 60 / Option 12 leaks
+    var dhcpAndroid = msg.match(/android-dhcp-(\d+(?:\.\d+)?)/i)
+    if (dhcpAndroid) {
+      addHint(ip, "", "", "", "Android " + dhcpAndroid[1], "DHCP", "dhcp")
+    }
+
+    // 3. Brand/OS-specific DNS query clues (only high-signal domains)
+    if (tag.indexOf("dns") !== -1) {
+      var low = msg.toLowerCase()
+      if (low.indexOf("connectivitycheck.gstatic.com") !== -1 || low.indexOf("play.googleapis.com") !== -1) {
+        addHint(ip, "", "", "", "Android", "", "dns")
+      } else if (low.indexOf("captive.apple.com") !== -1 || low.indexOf("icloud.com") !== -1 || low.indexOf("mesu.apple.com") !== -1) {
+        addHint(ip, "", "", "Apple", "iOS/macOS", "", "dns")
+      } else if (low.indexOf("msftconnecttest.com") !== -1 || low.indexOf("windowsupdate.com") !== -1) {
+        addHint(ip, "", "", "Microsoft", "Windows", "", "dns")
+      } else if (low.indexOf("infinixmobility.com") !== -1) {
+        addHint(ip, "", "", "Infinix", "Android", "", "dns")
+      } else if (low.indexOf("tecno-mobile.com") !== -1) {
+        addHint(ip, "", "", "Tecno", "Android", "", "dns")
+      } else if (low.indexOf("transsion.com") !== -1 || low.indexOf("hios.com") !== -1 || low.indexOf("xos.com") !== -1) {
+        addHint(ip, "", "", "Transsion", "Android", "", "dns")
+      } else if (low.indexOf("xiaomi.com") !== -1 || low.indexOf("miui.com") !== -1 || low.indexOf("mi.com") !== -1) {
+        addHint(ip, "", "", "Xiaomi", "Android", "", "dns")
+      } else if (low.indexOf("samsungcloud.com") !== -1 || low.indexOf("samsungapps.com") !== -1) {
+        addHint(ip, "", "", "Samsung", "Android", "", "dns")
+      } else if (low.indexOf("oppomobile.com") !== -1 || low.indexOf("heytap.com") !== -1 || low.indexOf("coloros.com") !== -1) {
+        addHint(ip, "", "", "OPPO/realme", "Android", "", "dns")
+      } else if (low.indexOf("vivoglobal.com") !== -1) {
+        addHint(ip, "", "", "vivo", "Android", "", "dns")
+      } else if (low.indexOf("hik-connect.com") !== -1 || low.indexOf("ezvizlife.com") !== -1) {
+        addHint(ip, "", "", "Hikvision/EZVIZ", "Camera", "", "dns")
+      } else if (low.indexOf("tuyaus.com") !== -1 || low.indexOf("tuyaeu.com") !== -1 || low.indexOf("tuyacn.com") !== -1) {
+        addHint(ip, "", "", "Tuya", "IoT", "", "dns")
+      }
+    }
+  }
+  return out
+}
+
 function neutralizeMarkup(value) {
   return cleanText(value, 160)
     .replace(/&/g, "&amp;")
