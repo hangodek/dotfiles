@@ -32,6 +32,7 @@ BarWidget {
   property var envMap: ({})
   property var pendingModuleStates: ({})
   property var ouiCache: ({})
+  property var hostStaleMap: ({})
   property bool ouiBusy: false
   readonly property string ouiDbPath: decodeURIComponent(String(Qt.resolvedUrl("oui.tsv")).replace(/^file:\/\//, ""))
   property string ifaceName: ""
@@ -231,6 +232,7 @@ BarWidget {
     root.modules = ({})
     root.envMap = ({})
     root.pendingModuleStates = ({})
+    root.hostStaleMap = ({})
     root.lastHostsSig = ""
     root.lastEventsSig = ""
     root.unseenLogCount = 0
@@ -580,6 +582,15 @@ BarWidget {
         var payload = JSON.parse(raw)
         var parsed = Logic.parseSession(payload)
         var enrichedHosts = root.applyOuiFallback(parsed.hosts)
+        var nextStaleMap = ({})
+        for (var si = 0; si < enrichedHosts.length; si++) {
+          var sh = enrichedHosts[si]
+          if (sh.staleLabel) {
+            nextStaleMap[root.deviceKey(sh)] = sh.staleLabel
+          }
+        }
+        root.hostStaleMap = nextStaleMap
+
         var hostSig = Logic.hostsSignature(enrichedHosts)
         if (hostSig !== root.lastHostsSig) {
           deviceWheel.stop()
@@ -1646,6 +1657,8 @@ BarWidget {
                 readonly property string rowKey: root.deviceKey(deviceRow.modelData)
                 readonly property bool isHovered: root.hoveredDeviceIndex === index
                 readonly property bool isExpanded: root.expandedDeviceKey !== "" && root.expandedDeviceKey === deviceRow.rowKey
+                readonly property string staleText: root.hostStaleMap[deviceRow.rowKey] || ""
+                readonly property bool isStale: deviceRow.staleText !== ""
                 readonly property bool hasSafeIp: Logic.isSafeIp(deviceRow.modelData.ip)
                 readonly property bool hasSafeMac: Logic.isSafeMac(deviceRow.modelData.mac)
                 readonly property bool isSniffTarget: deviceRow.hasSafeIp && Boolean(root.modules["net.sniff"]) && root.sniffTargetIp === deviceRow.modelData.ip
@@ -1654,13 +1667,18 @@ BarWidget {
                 width: Math.max(0, deviceList.width - (deviceList.interactive ? Style.space(10) : 0))
                 implicitHeight: rowOuterCol.implicitHeight
                 radius: Style.cornerRadius
+                opacity: deviceRow.isStale && !deviceRow.isExpanded && !deviceRow.isHovered ? 0.54 : 1.0
                 color: deviceRow.isExpanded
                   ? Util.alpha(Commons.Color.popups.text, 0.085)
                   : (deviceRow.isHovered
                     ? Util.alpha(Commons.Color.popups.text, 0.11)
-                    : Util.alpha(Commons.Color.popups.text, 0.05))
+                    : Util.alpha(Commons.Color.popups.text, deviceRow.isStale ? 0.03 : 0.05))
                 border.width: deviceRow.isExpanded ? 1 : 0
                 border.color: Util.alpha(Commons.Color.accent, 0.5)
+
+                Behavior on opacity {
+                  NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+                }
 
                 Behavior on color {
                   ColorAnimation { duration: Style.duration(100); easing.type: Easing.OutCubic }
@@ -1722,7 +1740,7 @@ BarWidget {
                         }
 
                         Rectangle {
-                          visible: Boolean(deviceRow.modelData.staleLabel)
+                          visible: deviceRow.isStale
                           radius: Style.cornerRadius
                           implicitHeight: Style.space(16)
                           implicitWidth: staleBadgeText.implicitWidth + Style.space(8)
@@ -1731,8 +1749,8 @@ BarWidget {
                           PlainText {
                             id: staleBadgeText
                             anchors.centerIn: parent
-                            opacity: 0.65
-                            text: deviceRow.modelData.staleLabel || ""
+                            opacity: 0.72
+                            text: strings.t("status.idle").arg(deviceRow.staleText)
                             font.pixelSize: Math.max(8, Style.font.caption - 2)
                           }
                         }

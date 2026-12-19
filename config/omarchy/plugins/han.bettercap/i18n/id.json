@@ -12,6 +12,7 @@
   "status.connecting": "Menghubungkan…",
   "status.running": "ON",
   "status.stopped": "OFF",
+  "status.idle": "idle %1",
   "status.starting": "Memulai…",
   "action.refresh": "Muat Ulang",
   "action.rescan": "Rescan",

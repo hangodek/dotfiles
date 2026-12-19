@@ -205,8 +205,7 @@ function parseLastSeenAgeSec(iso, nowIso) {
 
 function formatStaleAge(ageSec) {
   var s = Number(ageSec) || 0
-  if (s < 45) return ""
-  if (s < 60) return s + "s"
+  if (s < 60) return ""
   var m = Math.floor(s / 60)
   if (m < 60) return m + "m"
   var h = Math.floor(m / 60)
@@ -289,12 +288,16 @@ function parseSession(payload) {
       portsText: meta.portsText,
       randomizedMac: meta.randomizedMac,
       ageSec: ageSec,
+      isStale: ageSec >= 90,
       staleLabel: formatStaleAge(ageSec),
       sortKey: ipToSortKey(ip)
     })
   }
 
   result.hosts.sort(function(a, b) {
+    var aStale = a.isStale ? 1 : 0
+    var bStale = b.isStale ? 1 : 0
+    if (aStale !== bStale) return aStale - bStale
     if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey
     return a.mac.localeCompare(b.mac)
   })
@@ -467,7 +470,7 @@ function hostsSignature(hosts) {
     var h = hosts[i]
     parts.push(
       h.ip + "|" + h.mac + "|" + (h.alias || "") + "|" + (h.hostname || "") + "|" +
-      (h.vendor || "") + "|" + (h.modelLabel || "") + "|" + (h.portsText || "") + "|" + (h.staleLabel || "")
+      (h.vendor || "") + "|" + (h.modelLabel || "") + "|" + (h.portsText || "") + "|" + (h.isStale ? "1" : "0")
     )
   }
   return parts.join("\n")
