@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Lazy-start stdio proxy for /home/han/.tuxblox/studio-mcp.
+
+Answers initialize / tools/list / ping from a local JSON cache so opening
+agy or claude (or brainstorming before Step 3) never spawns Wine, wineserver,
+or winedevice.exe. Spawns the real studio-mcp only on the first tools/call
+(or other unhandled RPC request), replays initialize, and transparently
+forwards all further stdio traffic.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+REAL_BIN = "/home/han/.tuxblox/studio-mcp"
+CACHE_PATH = Path.home() / ".local/share/studio-mcp-lazy/cache.json"
+INTERNAL_INIT_ID = "__studio_mcp_lazy_init_7f3a__"
+
+
+def write_msg(msg: dict[str, Any], lock: threading.Lock) -> None:
+    line = json.dumps(msg, separators=(",", ":")) + "\n"
+    data = line.encode("utf-8")
+    with lock:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
+def send_proc(proc: subprocess.Popen[bytes], msg: dict[str, Any]) -> None:
+    assert proc.stdin is not None
+    data = (json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8")
+    proc.stdin.write(data)
+    proc.stdin.flush()
+
+
+def save_cache(cache: dict[str, Any]) -> None:
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".cache.", dir=str(CACHE_PATH.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cache, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, CACHE_PATH)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def load_cache() -> dict[str, Any] | None:
+    if not CACHE_PATH.exists():
+        return None
+    try:
+        with CACHE_PATH.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+        if "init_result" in data and "tools_result" in data:
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def refresh_cache(client_init_params: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = client_init_params or {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "studio-mcp-lazy", "version": "1.0"},
+    }
+    proc = subprocess.Popen(
+        [REAL_BIN],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=sys.stderr,
+        bufsize=0,
+    )
+    try:
+        assert proc.stdout is not None
+        send_proc(
+            proc,
+            {"jsonrpc": "2.0", "id": INTERNAL_INIT_ID, "method": "initialize", "params": params},
+        )
+        init_result = None
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                raise RuntimeError("studio-mcp exited before responding to initialize")
+            msg = json.loads(raw.decode("utf-8"))
+            if msg.get("id") == INTERNAL_INIT_ID:
+                if "error" in msg:
+                    raise RuntimeError(f"initialize error: {msg['error']}")
+                init_result = msg.get("result", {})
+                break
+
+        send_proc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send_proc(
+            proc,
+            {"jsonrpc": "2.0", "id": "__studio_mcp_lazy_tools__", "method": "tools/list", "params": {}},
+        )
+        tools_result = None
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                raise RuntimeError("studio-mcp exited before responding to tools/list")
+            msg = json.loads(raw.decode("utf-8"))
+            if msg.get("id") == "__studio_mcp_lazy_tools__":
+                if "error" in msg:
+                    raise RuntimeError(f"tools/list error: {msg['error']}")
+                tools_result = msg.get("result", {})
+                break
+
+        cache = {"init_result": init_result, "tools_result": tools_result}
+        save_cache(cache)
+        return cache
+    finally:
+        shutdown_proc(proc)
+
+
+def shutdown_proc(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--refresh-cache":
+        cache = refresh_cache()
+        tools = cache.get("tools_result", {}).get("tools", [])
+        print(f"Cache refreshed: {len(tools)} tools saved to {CACHE_PATH}")
+        return 0
+
+    out_lock = threading.Lock()
+    cache = load_cache()
+    client_init_params: dict[str, Any] = {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "studio-mcp-lazy", "version": "1.0"},
+    }
+    real_proc: subprocess.Popen[bytes] | None = None
+    reader_thread: threading.Thread | None = None
+    stop_event = threading.Event()
+
+    def handle_signal(_signum: int, _frame: Any) -> None:
+        stop_event.set()
+        shutdown_proc(real_proc)
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, handle_signal)
+    signal.signal(signal.SIGINT, handle_signal)
+
+    def ensure_real() -> subprocess.Popen[bytes]:
+        nonlocal real_proc, reader_thread
+        if real_proc is not None and real_proc.poll() is None:
+            return real_proc
+
+        proc = subprocess.Popen(
+            [REAL_BIN],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            bufsize=0,
+        )
+        assert proc.stdout is not None
+
+        # Handshake synchronously before starting forwarding thread
+        send_proc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": INTERNAL_INIT_ID,
+                "method": "initialize",
+                "params": client_init_params,
+            },
+        )
+        while True:
+            raw = proc.stdout.readline()
+            if not raw:
+                shutdown_proc(proc)
+                raise RuntimeError("studio-mcp exited before completing initialize")
+            try:
+                resp = json.loads(raw.decode("utf-8"))
+            except json.JSONDecodeError:
+                continue
+            if resp.get("id") == INTERNAL_INIT_ID:
+                if "error" in resp:
+                    shutdown_proc(proc)
+                    raise RuntimeError(f"studio-mcp initialize error: {resp['error']}")
+                break
+
+        send_proc(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        def pump_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    if not line:
+                        break
+                    with out_lock:
+                        sys.stdout.buffer.write(line)
+                        sys.stdout.buffer.flush()
+            except Exception:
+                pass
+
+        reader_thread = threading.Thread(target=pump_stdout, daemon=True)
+        reader_thread.start()
+        real_proc = proc
+        return proc
+
+    try:
+        while not stop_event.is_set():
+            raw = sys.stdin.buffer.readline()
+            if not raw:
+                break
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line.decode("utf-8"))
+            except Exception:
+                if real_proc is not None and real_proc.poll() is None:
+                    assert real_proc.stdin is not None
+                    real_proc.stdin.write(raw)
+                    real_proc.stdin.flush()
+                continue
+
+            # Once real server is running, pass everything through transparently
+            if real_proc is not None and real_proc.poll() is None:
+                assert real_proc.stdin is not None
+                real_proc.stdin.write(raw if raw.endswith(b"\n") else raw + b"\n")
+                real_proc.stdin.flush()
+                continue
+
+            method = msg.get("method")
+            msg_id = msg.get("id")
+            is_request = "id" in msg and msg_id is not None
+
+            if method == "initialize":
+                if isinstance(msg.get("params"), dict):
+                    client_init_params = msg["params"]
+                if cache is None:
+                    try:
+                        cache = refresh_cache(client_init_params)
+                    except Exception as exc:
+                        if is_request:
+                            write_msg(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": msg_id,
+                                    "error": {"code": -32603, "message": str(exc)},
+                                },
+                                out_lock,
+                            )
+                        continue
+                if is_request:
+                    write_msg(
+                        {"jsonrpc": "2.0", "id": msg_id, "result": cache["init_result"]},
+                        out_lock,
+                    )
+                continue
+
+            if method == "notifications/initialized" or (not is_request and method and method.startswith("notifications/")):
+                continue
+
+            if method == "ping":
+                if is_request:
+                    write_msg({"jsonrpc": "2.0", "id": msg_id, "result": {}}, out_lock)
+                continue
+
+            if method == "tools/list":
+                if cache is None:
+                    try:
+                        cache = refresh_cache(client_init_params)
+                    except Exception as exc:
+                        if is_request:
+                            write_msg(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": msg_id,
+                                    "error": {"code": -32603, "message": str(exc)},
+                                },
+                                out_lock,
+                            )
+                        continue
+                if is_request:
+                    write_msg(
+                        {"jsonrpc": "2.0", "id": msg_id, "result": cache["tools_result"]},
+                        out_lock,
+                    )
+                continue
+
+            # Unadvertised optional MCP discovery methods: reply method-not-found without spawning Wine
+            if method in (
+                "resources/list",
+                "resources/templates/list",
+                "prompts/list",
+                "logging/setLevel",
+            ):
+                if is_request:
+                    write_msg(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {"code": -32601, "message": f"Method not found: {method}"},
+                        },
+                        out_lock,
+                    )
+                continue
+
+            # Any actual tool call (or unknown RPC): start real studio-mcp lazily and forward
+            try:
+                proc = ensure_real()
+                assert proc.stdin is not None
+                proc.stdin.write(raw if raw.endswith(b"\n") else raw + b"\n")
+                proc.stdin.flush()
+            except Exception as exc:
+                if is_request:
+                    write_msg(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": msg_id,
+                            "error": {
+                                "code": -32603,
+                                "message": f"Failed to start Roblox Studio MCP: {exc}",
+                            },
+                        },
+                        out_lock,
+                    )
+    finally:
+        shutdown_proc(real_proc)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -99,7 +99,8 @@
         ├── han-spotify-bridge-install # CRX3 packager & Chrome Managed Policy installer
         ├── oc                   # OpenCode CLI runner
         ├── oca                  # OpenCode CLI runner with auto-approve permissions
-        └── omarchy-download     # Turbo downloader (aria2c + yt-dlp)
+        ├── omarchy-download     # Turbo downloader (aria2c + yt-dlp)
+        └── studio-mcp-lazy      # Lazy stdio proxy for TuxBlox studio-mcp (spawns Wine on first tools/call)
 ```
 
 ---
