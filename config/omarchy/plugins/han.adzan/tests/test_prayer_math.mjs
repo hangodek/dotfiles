@@ -218,6 +218,14 @@ const mResumed = ctx.pickPlayersToResume([
   { dbusName: "org.mpris.MediaPlayer2.mpv", identity: "mpv", desktopEntry: "mpv", trackTitle: "Manual", isPlaying: false, canPlay: true }
 ], mSnapMerged);
 assert.equal(mResumed.length, 2);
+// Quickshell/Qt 6 sequence objects (Mpris.players.values) are array-like, NOT Array.isArray === true
+const qtSeqLike = {
+  0: { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A", isPlaying: false, canPlay: true },
+  1: { dbusName: "org.mpris.MediaPlayer2.chromium.instance1", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Clip B", isPlaying: false, canPlay: true },
+  length: 2
+};
+assert.equal(Array.isArray(qtSeqLike), false);
+assert.equal(ctx.pickPlayersToResume(qtSeqLike, mSnapMerged).length, 2);
 assert.equal(ctx.prunePausedEntries(mSnapMerged, mediaNow + 5 * 3600 * 1000, 4 * 3600 * 1000).length, 0);
 
 // Static QML safety assertions

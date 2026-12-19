@@ -208,6 +208,14 @@ assert.equal(toResume.length, 2);
 assert.equal(toResume[0].dbusName, "org.mpris.MediaPlayer2.spotify");
 assert.equal(toResume[1].dbusName, "org.mpris.MediaPlayer2.chromium.instance9");
 
+// Quickshell/Qt 6 sequence objects (Mpris.players.values) are array-like, NOT Array.isArray === true
+const qtSequenceLike = { 0: livePlayers[0], 1: livePlayers[1], 2: livePlayers[2], length: 3 };
+assert.equal(Array.isArray(qtSequenceLike), false);
+const qtResume = ctx.pickPlayersToResume(qtSequenceLike, snap2);
+assert.equal(qtResume.length, 2);
+assert.equal(qtResume[0].dbusName, "org.mpris.MediaPlayer2.spotify");
+assert.equal(qtResume[1].dbusName, "org.mpris.MediaPlayer2.chromium.instance9");
+
 // Fallback match when browser restarts with new dbusName but same identity & title
 const fallbackResume = ctx.pickPlayersToResume([
   { dbusName: "org.mpris.MediaPlayer2.chromium.instance777", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Video B", isPlaying: false, canPlay: true }

@@ -422,8 +422,19 @@ function pausedEntryKey(entry) {
     + String(entry.trackTitle || "").toLowerCase();
 }
 
+function toList(value) {
+  if (Array.isArray(value)) return value;
+  // Quickshell/Qt 6 exposes C++ sequence properties like Mpris.players.values as array-like objects.
+  if (value && typeof value === "object" && typeof value.length === "number" && isFinite(value.length) && value.length >= 0) {
+    var out = [];
+    for (var i = 0; i < value.length; i++) out.push(value[i]);
+    return out;
+  }
+  return [];
+}
+
 function prunePausedEntries(entries, nowMs, maxAgeMs) {
-  var list = Array.isArray(entries) ? entries : [];
+  var list = toList(entries);
   var ageLimit = Number(maxAgeMs) > 0 ? Number(maxAgeMs) : (4 * 3600 * 1000);
   var now = Number(nowMs) || 0;
   var seen = {};
@@ -444,8 +455,8 @@ function prunePausedEntries(entries, nowMs, maxAgeMs) {
 function mergePausedEntries(existingEntries, newEntries, ownerId, nowMs) {
   var now = Number(nowMs) || 0;
   var combined = [];
-  var base = Array.isArray(existingEntries) ? existingEntries : [];
-  var added = Array.isArray(newEntries) ? newEntries : [];
+  var base = toList(existingEntries);
+  var added = toList(newEntries);
   for (var i = 0; i < base.length; i++) {
     var b = normalizePausedEntry(base[i], "", now);
     if (b) combined.push(b);
@@ -462,22 +473,23 @@ function mergePausedEntries(existingEntries, newEntries, ownerId, nowMs) {
 }
 
 function findMatchingPausedIndex(player, entries, usedFlags) {
-  if (!player || !Array.isArray(entries)) return -1;
+  var list = toList(entries);
+  if (!player || list.length === 0) return -1;
   var dbus = String(player.dbusName || "").trim();
   var identity = String(player.identity || "").trim().toLowerCase();
   var desktop = String(player.desktopEntry || "").trim().toLowerCase();
   var title = String(player.trackTitle || "").trim().toLowerCase();
 
   if (dbus) {
-    for (var i = 0; i < entries.length; i++) {
+    for (var i = 0; i < list.length; i++) {
       if (usedFlags[i]) continue;
-      if (entries[i] && entries[i].dbusName === dbus) return i;
+      if (list[i] && list[i].dbusName === dbus) return i;
     }
   }
   if (title) {
-    for (var j = 0; j < entries.length; j++) {
+    for (var j = 0; j < list.length; j++) {
       if (usedFlags[j]) continue;
-      var e = entries[j];
+      var e = list[j];
       if (!e) continue;
       var eTitle = String(e.trackTitle || "").trim().toLowerCase();
       if (!eTitle || eTitle !== title) continue;
@@ -492,8 +504,8 @@ function findMatchingPausedIndex(player, entries, usedFlags) {
 }
 
 function pickPlayersToResume(livePlayers, savedEntries) {
-  var players = Array.isArray(livePlayers) ? livePlayers : [];
-  var entries = Array.isArray(savedEntries) ? savedEntries : [];
+  var players = toList(livePlayers);
+  var entries = toList(savedEntries);
   var used = {};
   var out = [];
   for (var i = 0; i < players.length; i++) {
