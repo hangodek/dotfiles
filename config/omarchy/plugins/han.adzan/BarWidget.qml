@@ -50,6 +50,9 @@ BarWidget {
   property var resolvedKeys: ({})
   property bool lockStateLoaded: false
   property var writeQueue: []
+  property var pausedMediaEntries: []
+  property var sharedPausedEntries: []
+  property bool pendingMediaResume: false
   property var activeLock: null
   property var lockEval: ({
     locked: false,
@@ -98,6 +101,7 @@ BarWidget {
   readonly property int preLockMinutes: Math.max(0, Math.min(15, Number(setting("preLockMinutes", 5)) || 0))
   readonly property int minPrayerMinutes: Math.max(1, Math.min(20, Number(setting("minPrayerMinutes", 5)) || 5))
   readonly property bool pauseMediaOnLock: setting("pauseMediaOnLock", true) !== false
+  readonly property bool resumeMediaAfterLock: setting("resumeMediaAfterLock", true) !== false
 
   readonly property string fullAudioPath: decodeURIComponent(String(Qt.resolvedUrl("assets/adzan-full.opus")).replace(/^file:\/\//, ""))
   readonly property string shortAudioPath: decodeURIComponent(String(Qt.resolvedUrl("assets/adzan-short.opus")).replace(/^file:\/\//, ""))
@@ -109,6 +113,10 @@ BarWidget {
   readonly property string lockStatePath: stateBaseDir + "/state.json"
   readonly property string schedulePublishPath: stateBaseDir + "/schedule.json"
   readonly property string lockStatusPath: stateBaseDir + "/lock.json"
+  readonly property string sharedMediaPausedPath: {
+    var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+    return base + "/han.media/paused.json"
+  }
   readonly property string weatherStatePath: {
     var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
     return base + "/omarchy/settings/weather.json"
@@ -361,12 +369,69 @@ BarWidget {
 
   function pauseActiveMedia() {
     var players = Mpris.players && Mpris.players.values ? Mpris.players.values : []
+    var captured = []
+    var toPause = []
     for (var i = 0; i < players.length; i++) {
       var p = players[i]
       if (p && p.isPlaying && p.canPause) {
-        p.pause()
+        captured.push({
+          dbusName: String(p.dbusName || ""),
+          identity: String(p.identity || ""),
+          desktopEntry: String(p.desktopEntry || ""),
+          trackTitle: String(p.trackTitle || "")
+        })
+        toPause.push(p)
       }
     }
+    if (captured.length > 0) {
+      var nowMs = Date.now()
+      var merged = MathLib.mergePausedEntries(root.sharedPausedEntries, root.pausedMediaEntries, root.moduleName, nowMs)
+      merged = MathLib.mergePausedEntries(merged, captured, root.moduleName, nowMs)
+      root.pausedMediaEntries = merged
+      root.sharedPausedEntries = merged
+      enqueueJsonWrite(root.sharedMediaPausedPath, { updatedAtMs: nowMs, players: merged })
+    }
+    for (var j = 0; j < toPause.length; j++) {
+      toPause[j].pause()
+    }
+  }
+
+  function clearSharedPausedMedia() {
+    root.pausedMediaEntries = []
+    root.sharedPausedEntries = []
+    root.pendingMediaResume = false
+    enqueueJsonWrite(root.sharedMediaPausedPath, { updatedAtMs: Date.now(), players: [] })
+  }
+
+  function tryResumePausedMedia() {
+    if (root.isPreviewMode) return
+    if (root.lockEval && root.lockEval.locked) return
+    if (root.sleeping || root.darkLidClosed) {
+      root.pendingMediaResume = true
+      return
+    }
+    var nowMs = Date.now()
+    var combined = MathLib.mergePausedEntries(root.sharedPausedEntries, root.pausedMediaEntries, root.moduleName, nowMs)
+    if (combined.length === 0) {
+      root.pendingMediaResume = false
+      return
+    }
+    if (!root.resumeMediaAfterLock) {
+      clearSharedPausedMedia()
+      return
+    }
+    var players = Mpris.players && Mpris.players.values ? Mpris.players.values : []
+    var toResume = MathLib.pickPlayersToResume(players, combined)
+    for (var i = 0; i < toResume.length; i++) {
+      toResume[i].play()
+    }
+    clearSharedPausedMedia()
+  }
+
+  function scheduleMediaResume() {
+    if (root.isPreviewMode) return
+    root.pendingMediaResume = true
+    mediaResumeTimer.restart()
   }
 
   function publishScheduleState() {
@@ -418,6 +483,7 @@ BarWidget {
       }
     }
     var prevLocked = !!(root.lockEval && root.lockEval.locked)
+    var prevWasTest = !!(root.activeLock && root.activeLock.isTest)
     var ev = MathLib.evaluateLockState(nowMs, candidates, root.activeLock, root.resolvedKeys, {
       prayerLockEnabled: root.prayerLockEnabled,
       preLockMinutes: root.preLockMinutes,
@@ -431,9 +497,15 @@ BarWidget {
       root.resolvedKeys = nextExpiredMap
       saveResolvedState()
     }
+    root.activeLock = ev.activeLock
+    root.lockEval = ev
     if (ev.locked && !prevLocked && ev.activeLock) {
       root.popupOpen = false
       root.searchingCity = false
+      if (!ev.activeLock.isTest) {
+        root.pendingMediaResume = false
+        mediaResumeTimer.stop()
+      }
       root.activeHadith = HadithLib.pickHadith(ev.activeLock.id, root.lockHadithSeed)
       root.lockHadithSeed += 1
       if (!ev.activeLock.isTest && root.pauseMediaOnLock && !root.sleeping && !root.darkLidClosed) {
@@ -442,9 +514,10 @@ BarWidget {
       publishLockStatus(true)
     } else if (!ev.locked && prevLocked) {
       publishLockStatus(false)
+      if (!prevWasTest) scheduleMediaResume()
+    } else if (!ev.locked && root.pendingMediaResume && !root.sleeping && !root.darkLidClosed) {
+      scheduleMediaResume()
     }
-    root.activeLock = ev.activeLock
-    root.lockEval = ev
   }
 
   function resolveLock(statusLabel) {
@@ -758,6 +831,7 @@ BarWidget {
     cachedLocationFile.reload()
     weatherLocationFile.reload()
     lockStateFile.reload()
+    sharedPausedFile.reload()
     lidInitProc.running = true
     sleepMonitorProc.running = true
     wasOnline = Networking.connectivity === NetworkConnectivity.Full
@@ -798,6 +872,7 @@ BarWidget {
     root.stopAudio()
     startupGeoTimer.stop()
     tickTimer.stop()
+    mediaResumeTimer.stop()
     lidInitProc.running = false
     sleepMonitorProc.running = false
   }
@@ -933,6 +1008,33 @@ BarWidget {
         root.updateNow(true)
       }
     }
+  }
+
+  FileView {
+    id: sharedPausedFile
+    path: root.sharedMediaPausedPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var obj = JSON.parse(text())
+        var list = (obj && Array.isArray(obj.players)) ? obj.players : []
+        root.sharedPausedEntries = MathLib.prunePausedEntries(list, Date.now(), 4 * 3600 * 1000)
+      } catch (_e) {
+        root.sharedPausedEntries = []
+      }
+    }
+    onLoadFailed: {
+      root.sharedPausedEntries = []
+    }
+  }
+
+  Timer {
+    id: mediaResumeTimer
+    interval: 350
+    repeat: false
+    onTriggered: root.tryResumePausedMedia()
   }
 
   Process {
@@ -1482,6 +1584,13 @@ BarWidget {
             labelText: strings.t("panel.pauseMedia")
             checked: root.pauseMediaOnLock
             onToggled: root.updateSettings({ pauseMediaOnLock: !root.pauseMediaOnLock })
+          }
+
+          PrefToggleRow {
+            visible: root.prayerLockEnabled && root.pauseMediaOnLock
+            labelText: strings.t("panel.resumeMedia")
+            checked: root.resumeMediaAfterLock
+            onToggled: root.updateSettings({ resumeMediaAfterLock: !root.resumeMediaAfterLock })
           }
 
           Rectangle {

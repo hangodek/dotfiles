@@ -95,6 +95,55 @@ assert.equal(returnedAfterMicroReset.state.awaySinceMs, 0);
 assert.equal(returnedAfterMicroReset.state.microElapsedSec, 0);
 assert.equal(returnedAfterMicroReset.state.longElapsedSec, 2400);
 
+// Pre-idle rewind: timer at 5:00 left (micro=900) ticked 20s before idle was detected at 30s -> rewinds back to 5:00 left (900)
+const enteredIdleWithRefund = ctx.stepState(
+  { microElapsedSec: 920, longElapsedSec: 2420 },
+  t0 + 30000,
+  10,
+  { userIdle: true, awaySinceMs: t0, preIdleRefundSec: 20, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(enteredIdleWithRefund.didWork, false);
+assert.equal(enteredIdleWithRefund.preIdleRefundedSec, 20);
+assert.equal(enteredIdleWithRefund.state.microElapsedSec, 900);
+assert.equal(enteredIdleWithRefund.state.longElapsedSec, 2400);
+
+// Subsequent tick while already idle must NOT refund a second time
+const stillIdleNoDoubleRefund = ctx.stepState(
+  enteredIdleWithRefund.state,
+  t0 + 40000,
+  10,
+  { userIdle: true, awaySinceMs: t0, preIdleRefundSec: 20, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(stillIdleNoDoubleRefund.preIdleRefundedSec, 0);
+assert.equal(stillIdleNoDoubleRefund.state.microElapsedSec, 900);
+assert.equal(stillIdleNoDoubleRefund.state.longElapsedSec, 2400);
+
+// Returning before 2m resumes from the rewound 5:00 mark without losing pre-idle seconds
+const returnedAfterRefund = ctx.stepState(
+  stillIdleNoDoubleRefund.state,
+  t0 + 75000,
+  10,
+  { userIdle: false, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(returnedAfterRefund.idleReset, false);
+assert.equal(returnedAfterRefund.state.microElapsedSec, 900);
+assert.equal(returnedAfterRefund.state.longElapsedSec, 2400);
+
+// Pre-idle refund clamps cleanly at 0 and caps at 300s
+const refundClamped = ctx.stepState(
+  { microElapsedSec: 5, longElapsedSec: 400 },
+  t0 + 30000,
+  5,
+  { userIdle: true, awaySinceMs: t0, preIdleRefundSec: 999, nearestPrayerSec: 3600 },
+  {}
+);
+assert.equal(refundClamped.state.microElapsedSec, 0);
+assert.equal(refundClamped.state.longElapsedSec, 100);
+assert.equal(refundClamped.preIdleRefundedSec, 300);
+
 // Medium sleep/away (6m >= 2m, < 10m) resets eye break (micro) while keeping long progress
 const medGap = ctx.stepState({ microElapsedSec: 900, longElapsedSec: 2400 }, t0 + 360000, 360, {}, {});
 assert.equal(medGap.idleReset, true);
@@ -136,7 +185,47 @@ const yieldToPrayer = ctx.stepState(longHit.state, t0 + 5000, 5, { prayerLockAct
 assert.equal(yieldToPrayer.finishedBreak, "long");
 assert.equal(yieldToPrayer.state.activeBreak, null);
 
-// 6. Static UI safety assertions
+// 6. Smart snapshot media pause/resume coordination helpers
+const snap1 = ctx.mergePausedEntries([], [
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A" }
+], "han.break", t0);
+assert.equal(snap1.length, 1);
+assert.equal(snap1[0].pausedBy, "han.break");
+
+const snap2 = ctx.mergePausedEntries(snap1, [
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A" },
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance9", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Video B" }
+], "han.adzan", t0 + 10000);
+assert.equal(snap2.length, 2);
+
+const livePlayers = [
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A", isPlaying: false, canPlay: true },
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance9", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Video B", isPlaying: false, canPlay: true },
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance99", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Unrelated", isPlaying: false, canPlay: true }
+];
+const toResume = ctx.pickPlayersToResume(livePlayers, snap2);
+assert.equal(toResume.length, 2);
+assert.equal(toResume[0].dbusName, "org.mpris.MediaPlayer2.spotify");
+assert.equal(toResume[1].dbusName, "org.mpris.MediaPlayer2.chromium.instance9");
+
+// Fallback match when browser restarts with new dbusName but same identity & title
+const fallbackResume = ctx.pickPlayersToResume([
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance777", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Video B", isPlaying: false, canPlay: true }
+], snap2);
+assert.equal(fallbackResume.length, 1);
+
+// Do not pick players that are already playing or cannot play
+const skipActive = ctx.pickPlayersToResume([
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A", isPlaying: true, canPlay: true },
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance9", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Video B", isPlaying: false, canPlay: false }
+], snap2);
+assert.equal(skipActive.length, 0);
+
+// Stale paused entries (>4h) are pruned cleanly
+const freshOnly = ctx.prunePausedEntries(snap2, t0 + 5 * 3600 * 1000, 4 * 3600 * 1000);
+assert.equal(freshOnly.length, 0);
+
+// 7. Static UI safety assertions
 for (const qmlFile of ["BarWidget.qml", "BreakOverlay.qml"]) {
   const src = fs.readFileSync(path.join(pluginDir, qmlFile), "utf8");
   assert.ok(!src.includes("Qt.formatDate("), `${qmlFile}: avoid Qt.formatDate(locale)`);
@@ -150,5 +239,7 @@ assert.ok(barSrc.includes("PrepareForSleep"));
 assert.ok(barSrc.includes("LidClosed"));
 assert.ok(barSrc.includes("idlePauseSeconds"));
 assert.ok(barSrc.includes("idleMonitorRearmTimer"));
+assert.ok(barSrc.includes("resumeMediaAfterBreak"));
+assert.ok(barSrc.includes("sharedMediaPausedPath"));
 
 console.log("ALL BREAK LOGIC TESTS PASSED");

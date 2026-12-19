@@ -33,7 +33,8 @@
       "prayerLockEnabled": true,
       "preLockMinutes": 5,
       "minPrayerMinutes": 5,
-      "pauseMediaOnLock": true
+      "pauseMediaOnLock": true,
+      "resumeMediaAfterLock": true
     },
     "schema": [
       {
@@ -100,6 +101,12 @@
         "key": "pauseMediaOnLock",
         "type": "boolean",
         "label": "Pause active media players when prayer lock activates",
+        "defaultValue": true
+      },
+      {
+        "key": "resumeMediaAfterLock",
+        "type": "boolean",
+        "label": "Automatically resume paused media players when prayer lock finishes",
         "defaultValue": true
       }
     ]

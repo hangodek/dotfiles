@@ -46,6 +46,7 @@ BarWidget {
   }
   readonly property bool respectInhibitors: setting("respectInhibitors", true) !== false
   readonly property bool pauseMediaOnBreak: setting("pauseMediaOnBreak", true) !== false
+  readonly property bool resumeMediaAfterBreak: setting("resumeMediaAfterBreak", true) !== false
   readonly property bool deferNearPrayer: setting("deferNearPrayer", true) !== false
 
   readonly property string stateHome: Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
@@ -54,6 +55,8 @@ BarWidget {
   readonly property string adzanLockPath: adzanDir + "/lock.json"
   readonly property string breakStateDir: stateHome + "/han.break"
   readonly property string breakStatePath: breakStateDir + "/state.json"
+  readonly property string sharedMediaDir: stateHome + "/han.media"
+  readonly property string sharedMediaPausedPath: sharedMediaDir + "/paused.json"
 
   property var adzanSchedule: null
   property bool prayerLockActive: false
@@ -64,9 +67,13 @@ BarWidget {
   property double idleBackdateMs: 0
   property double lockStartedAtMs: 0
   property double lastTickMs: 0
+  property double lastNonWorkMs: 0
   property double lastPersistMs: 0
   property bool stateLoaded: false
   property var writeQueue: []
+  property var pausedMediaEntries: []
+  property var sharedPausedEntries: []
+  property bool pendingMediaResume: false
 
   readonly property bool hasExternalMonitor: {
     var screens = Quickshell.screens
@@ -229,12 +236,80 @@ BarWidget {
 
   function pauseActiveMedia() {
     var players = Mpris.players && Mpris.players.values ? Mpris.players.values : []
+    var captured = []
+    var toPause = []
     for (var i = 0; i < players.length; i++) {
       var p = players[i]
       if (p && p.isPlaying && p.canPause) {
-        p.pause()
+        captured.push({
+          dbusName: String(p.dbusName || ""),
+          identity: String(p.identity || ""),
+          desktopEntry: String(p.desktopEntry || ""),
+          trackTitle: String(p.trackTitle || "")
+        })
+        toPause.push(p)
       }
     }
+    if (captured.length > 0) {
+      var nowMs = Date.now()
+      var merged = Logic.mergePausedEntries(root.sharedPausedEntries, root.pausedMediaEntries, root.moduleName, nowMs)
+      merged = Logic.mergePausedEntries(merged, captured, root.moduleName, nowMs)
+      root.pausedMediaEntries = merged
+      root.sharedPausedEntries = merged
+      enqueueJsonWrite(root.sharedMediaPausedPath, { updatedAtMs: nowMs, players: merged })
+    }
+    for (var j = 0; j < toPause.length; j++) {
+      toPause[j].pause()
+    }
+  }
+
+  function clearSharedPausedMedia() {
+    root.pausedMediaEntries = []
+    root.sharedPausedEntries = []
+    root.pendingMediaResume = false
+    enqueueJsonWrite(root.sharedMediaPausedPath, { updatedAtMs: Date.now(), players: [] })
+  }
+
+  function tryResumePausedMedia() {
+    if (root.isPreviewMode) return
+    if (root.prayerLockActive) {
+      // Yield ownership of paused players to active prayer lock.
+      root.pendingMediaResume = false
+      root.pausedMediaEntries = []
+      return
+    }
+    if (root.isOverlayActive) return
+    if (root.sleeping || root.darkLidClosed) {
+      root.pendingMediaResume = true
+      return
+    }
+    var nowMs = Date.now()
+    var combined = Logic.mergePausedEntries(root.sharedPausedEntries, root.pausedMediaEntries, root.moduleName, nowMs)
+    if (combined.length === 0) {
+      root.pendingMediaResume = false
+      return
+    }
+    if (!root.resumeMediaAfterBreak) {
+      clearSharedPausedMedia()
+      return
+    }
+    var players = Mpris.players && Mpris.players.values ? Mpris.players.values : []
+    var toResume = Logic.pickPlayersToResume(players, combined)
+    for (var i = 0; i < toResume.length; i++) {
+      toResume[i].play()
+    }
+    clearSharedPausedMedia()
+  }
+
+  function scheduleMediaResume() {
+    if (root.isPreviewMode) return
+    if (root.prayerLockActive) {
+      root.pendingMediaResume = false
+      root.pausedMediaEntries = []
+      return
+    }
+    root.pendingMediaResume = true
+    mediaResumeTimer.restart()
   }
 
   function pumpWriteQueue() {
@@ -290,7 +365,8 @@ BarWidget {
     }
     var nowMs = Date.now()
     if (root.lastTickMs <= 0) root.lastTickMs = nowMs
-    var deltaSec = Math.max(0, (nowMs - root.lastTickMs) / 1000.0)
+    var prevTickMs = root.lastTickMs
+    var deltaSec = Math.max(0, (nowMs - prevTickMs) / 1000.0)
     root.lastTickMs = nowMs
 
     var sysLocked = checkSystemScreenLocked()
@@ -302,6 +378,14 @@ BarWidget {
       root.lockStartedAtMs = 0
     }
 
+    var preIdleRefundSec = 0
+    if (root.userIdle && root.idleBackdateMs > 0 && !(root.breakState && root.breakState.awaySinceMs > 0)) {
+      var refundAnchorMs = Math.max(root.idleBackdateMs, root.lastNonWorkMs)
+      if (prevTickMs > refundAnchorMs) {
+        preIdleRefundSec = Math.min(300, (prevTickMs - refundAnchorMs) / 1000.0)
+      }
+    }
+
     var nearestPrayerSec = Logic.nearestUpcomingPrayerSec(root.adzanSchedule, nowMs)
     var res = Logic.stepState(root.breakState, nowMs, deltaSec, {
       userIdle: root.userIdle,
@@ -309,10 +393,16 @@ BarWidget {
       sleeping: root.sleeping,
       darkLidClosed: root.darkLidClosed,
       awaySinceMs: root.idleBackdateMs,
+      preIdleRefundSec: preIdleRefundSec,
       prayerLockActive: root.prayerLockActive,
       nearestPrayerSec: nearestPrayerSec,
       lockHeldSec: lockHeldSec
     }, currentConfigObj())
+
+    if (!res.didWork) root.lastNonWorkMs = nowMs
+
+    var hadActive = !!(root.breakState && root.breakState.activeBreak)
+    var wasPreview = !!(root.breakState && root.breakState.activeBreak && root.breakState.activeBreak.isPreview)
 
     root.breakState = res.state
     root.breakRemainingSec = res.breakRemainingSec
@@ -321,12 +411,25 @@ BarWidget {
 
     if (res.triggeredBreak) {
       root.popupOpen = false
+      root.pendingMediaResume = false
+      mediaResumeTimer.stop()
       root.activeTip = Logic.pickTip(res.triggeredBreak, root.tipSeed)
       root.tipSeed += 1
       if (root.pauseMediaOnBreak && !root.sleeping && !root.darkLidClosed) pauseActiveMedia()
     }
 
-    if (res.triggeredBreak || res.finishedBreak || res.idleReset || (nowMs - root.lastPersistMs >= 60000)) {
+    if (res.finishedBreak && hadActive && !wasPreview) {
+      if (res.deferredByPrayer || root.prayerLockActive) {
+        root.pendingMediaResume = false
+        root.pausedMediaEntries = []
+      } else {
+        root.scheduleMediaResume()
+      }
+    } else if (root.pendingMediaResume && !root.isOverlayActive && !root.prayerLockActive && !root.sleeping && !root.darkLidClosed) {
+      root.scheduleMediaResume()
+    }
+
+    if (res.triggeredBreak || res.finishedBreak || res.idleReset || res.preIdleRefundedSec > 0 || (nowMs - root.lastPersistMs >= 60000)) {
       persistStateNow()
     }
 
@@ -349,14 +452,14 @@ BarWidget {
     }
     var fastNeeded = root.isOverlayActive
       || root.isApproaching
-      || (root.popupOpen && (root.nextInfo.nextInSec <= 120 || root.isManuallyPaused))
+      || (root.popupOpen && (root.isManuallyPaused || (!root.userIdle && root.nextInfo.nextInSec <= 120)))
     if (fastNeeded) {
       tickTimer.interval = 1000
       tickTimer.restart()
       return
     }
     var nowMs = Date.now()
-    if (root.userIdle && !root.popupOpen) {
+    if (root.userIdle && !(root.popupOpen && root.isManuallyPaused)) {
       var cfg = normalizedCfg()
       var awayStart = (root.breakState && root.breakState.awaySinceMs) || root.idleBackdateMs || 0
       var wakeMs = 0
@@ -395,19 +498,25 @@ BarWidget {
     var cfg = normalizedCfg()
     root.popupOpen = false
     root.lastTickMs = nowMs
+    root.lastNonWorkMs = nowMs
     root.activeTip = Logic.pickTip(breakType, root.tipSeed)
     root.tipSeed += 1
     var st = Logic.startBreakState(root.breakState, breakType, nowMs, cfg, isPreview === true)
     root.breakState = st
     root.breakRemainingSec = st.activeBreak ? st.activeBreak.durationSec : 0
-    if (!isPreview && root.pauseMediaOnBreak && !root.sleeping && !root.darkLidClosed) pauseActiveMedia()
-    if (!isPreview) persistStateNow()
+    if (!isPreview) {
+      root.pendingMediaResume = false
+      mediaResumeTimer.stop()
+      if (root.pauseMediaOnBreak && !root.sleeping && !root.darkLidClosed) pauseActiveMedia()
+      persistStateNow()
+    }
     scheduleNextTick()
   }
 
   function applyTimingReset(microSec, longSec, pausedUntilMs) {
     var nowMs = Date.now()
     root.lastTickMs = nowMs
+    root.lastNonWorkMs = nowMs
     root.breakState = {
       microElapsedSec: microSec,
       longElapsedSec: longSec,
@@ -422,8 +531,18 @@ BarWidget {
   }
 
   function emergencyDismissBreak() {
+    var hadActive = !!(root.breakState && root.breakState.activeBreak)
+    var wasPreview = !!(root.breakState && root.breakState.activeBreak && root.breakState.activeBreak.isPreview)
     var st = Logic.finishActiveBreakState(root.breakState)
     applyTimingReset(st.microElapsedSec, st.longElapsedSec, st.pausedUntilMs)
+    if (hadActive && !wasPreview) {
+      if (root.prayerLockActive) {
+        root.pendingMediaResume = false
+        root.pausedMediaEntries = []
+      } else {
+        root.scheduleMediaResume()
+      }
+    }
   }
 
   function pauseForMinutes(minutes) {
@@ -489,6 +608,7 @@ BarWidget {
     if (root.startupInitDone) return
     root.startupInitDone = true
     if (root.lastTickMs <= 0) root.lastTickMs = Date.now()
+    if (root.lastNonWorkMs <= 0) root.lastNonWorkMs = root.lastTickMs
     if (root.isPreviewMode) {
       root.activeTip = Logic.pickTip(root.previewBreakType || "micro", 0)
       return
@@ -496,6 +616,7 @@ BarWidget {
     stateFile.reload()
     adzanScheduleFile.reload()
     adzanLockFile.reload()
+    sharedPausedFile.reload()
     lidInitProc.running = true
     sleepMonitorProc.running = true
     root.nextInfo = Logic.computeNextInfo(root.breakState, normalizedCfg())
@@ -530,6 +651,7 @@ BarWidget {
   Component.onCompleted: root.initStartup()
   Component.onDestruction: {
     tickTimer.stop()
+    mediaResumeTimer.stop()
     lidInitProc.running = false
     sleepMonitorProc.running = false
   }
@@ -586,6 +708,7 @@ BarWidget {
       } catch (_e) {}
       root.stateLoaded = true
       root.lastTickMs = Date.now()
+      root.lastNonWorkMs = root.lastTickMs
       root.scheduleNextTick()
     }
     onLoadFailed: {
@@ -672,6 +795,33 @@ BarWidget {
         root.prayerLockActive = false
       }
     }
+  }
+
+  FileView {
+    id: sharedPausedFile
+    path: root.sharedMediaPausedPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var obj = JSON.parse(text())
+        var list = (obj && Array.isArray(obj.players)) ? obj.players : []
+        root.sharedPausedEntries = Logic.prunePausedEntries(list, Date.now(), 4 * 3600 * 1000)
+      } catch (_e) {
+        root.sharedPausedEntries = []
+      }
+    }
+    onLoadFailed: {
+      root.sharedPausedEntries = []
+    }
+  }
+
+  Timer {
+    id: mediaResumeTimer
+    interval: 350
+    repeat: false
+    onTriggered: root.tryResumePausedMedia()
   }
 
   Timer {
@@ -1034,6 +1184,13 @@ BarWidget {
             labelText: strings.t("panel.prefPauseMedia")
             checked: root.pauseMediaOnBreak
             onToggled: root.updateSettings({ pauseMediaOnBreak: !root.pauseMediaOnBreak })
+          }
+
+          PrefToggleRow {
+            visible: root.pauseMediaOnBreak
+            labelText: strings.t("panel.prefResumeMedia")
+            checked: root.resumeMediaAfterBreak
+            onToggled: root.updateSettings({ resumeMediaAfterBreak: !root.resumeMediaAfterBreak })
           }
 
           PrefToggleRow {

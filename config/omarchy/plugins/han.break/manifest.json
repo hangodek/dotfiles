@@ -26,6 +26,7 @@
       "idleResetMinutes": 2,
       "respectInhibitors": true,
       "pauseMediaOnBreak": true,
+      "resumeMediaAfterBreak": true,
       "deferNearPrayer": true
     },
     "schema": [
@@ -87,6 +88,12 @@
         "key": "pauseMediaOnBreak",
         "type": "boolean",
         "label": "Pause active media players when break overlay opens",
+        "defaultValue": true
+      },
+      {
+        "key": "resumeMediaAfterBreak",
+        "type": "boolean",
+        "label": "Automatically resume paused media players when break finishes",
         "defaultValue": true
       },
       {

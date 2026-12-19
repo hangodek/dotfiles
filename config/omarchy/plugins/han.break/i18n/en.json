@@ -37,6 +37,7 @@
   "panel.prefIdleReset": "Smart idle reset",
   "panel.prefRespectInhibitors": "Respect video/meeting inhibitors",
   "panel.prefPauseMedia": "Pause media on break",
+  "panel.prefResumeMedia": "Resume media after break",
   "panel.prefDeferPrayer": "Defer near prayer time",
   "panel.valMin": "%1m",
   "panel.valSec": "%1s",

@@ -592,3 +592,116 @@ function evaluateLockState(nowMs, candidateEntries, activeLock, resolvedKeys, op
     canConfirm: canConfirm
   };
 }
+
+function normalizePausedEntry(entry, fallbackOwner, fallbackTs) {
+  if (!entry || typeof entry !== "object") return null;
+  var dbusName = String(entry.dbusName || "").trim().slice(0, 180);
+  var identity = String(entry.identity || "").trim().slice(0, 120);
+  var desktopEntry = String(entry.desktopEntry || "").trim().slice(0, 120);
+  var trackTitle = String(entry.trackTitle || "").trim().slice(0, 180);
+  if (!dbusName && !identity && !desktopEntry && !trackTitle) return null;
+  var ts = Number(entry.pausedAtMs);
+  if (!isFinite(ts) || ts <= 0) ts = Number(fallbackTs) || 0;
+  return {
+    dbusName: dbusName,
+    identity: identity,
+    desktopEntry: desktopEntry,
+    trackTitle: trackTitle,
+    pausedBy: String(entry.pausedBy || fallbackOwner || "").slice(0, 64),
+    pausedAtMs: ts
+  };
+}
+
+function pausedEntryKey(entry) {
+  if (!entry) return "";
+  if (entry.dbusName) return "d:" + entry.dbusName;
+  return "m:" + String(entry.desktopEntry || "").toLowerCase() + "|"
+    + String(entry.identity || "").toLowerCase() + "|"
+    + String(entry.trackTitle || "").toLowerCase();
+}
+
+function prunePausedEntries(entries, nowMs, maxAgeMs) {
+  var list = Array.isArray(entries) ? entries : [];
+  var ageLimit = Number(maxAgeMs) > 0 ? Number(maxAgeMs) : (4 * 3600 * 1000);
+  var now = Number(nowMs) || 0;
+  var seen = {};
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var norm = normalizePausedEntry(list[i], "", now);
+    if (!norm) continue;
+    if (now > 0 && norm.pausedAtMs > 0 && (now - norm.pausedAtMs) > ageLimit) continue;
+    var key = pausedEntryKey(norm);
+    if (!key || seen[key]) continue;
+    seen[key] = true;
+    out.push(norm);
+    if (out.length >= 16) break;
+  }
+  return out;
+}
+
+function mergePausedEntries(existingEntries, newEntries, ownerId, nowMs) {
+  var now = Number(nowMs) || 0;
+  var combined = [];
+  var base = Array.isArray(existingEntries) ? existingEntries : [];
+  var added = Array.isArray(newEntries) ? newEntries : [];
+  for (var i = 0; i < base.length; i++) {
+    var b = normalizePausedEntry(base[i], "", now);
+    if (b) combined.push(b);
+  }
+  for (var j = 0; j < added.length; j++) {
+    var n = normalizePausedEntry(added[j], ownerId, now);
+    if (n) {
+      n.pausedBy = String(ownerId || n.pausedBy || "").slice(0, 64);
+      n.pausedAtMs = now;
+      combined.push(n);
+    }
+  }
+  return prunePausedEntries(combined, now, 4 * 3600 * 1000);
+}
+
+function findMatchingPausedIndex(player, entries, usedFlags) {
+  if (!player || !Array.isArray(entries)) return -1;
+  var dbus = String(player.dbusName || "").trim();
+  var identity = String(player.identity || "").trim().toLowerCase();
+  var desktop = String(player.desktopEntry || "").trim().toLowerCase();
+  var title = String(player.trackTitle || "").trim().toLowerCase();
+
+  if (dbus) {
+    for (var i = 0; i < entries.length; i++) {
+      if (usedFlags[i]) continue;
+      if (entries[i] && entries[i].dbusName === dbus) return i;
+    }
+  }
+  if (title) {
+    for (var j = 0; j < entries.length; j++) {
+      if (usedFlags[j]) continue;
+      var e = entries[j];
+      if (!e) continue;
+      var eTitle = String(e.trackTitle || "").trim().toLowerCase();
+      if (!eTitle || eTitle !== title) continue;
+      var eIdent = String(e.identity || "").trim().toLowerCase();
+      var eDesk = String(e.desktopEntry || "").trim().toLowerCase();
+      if ((desktop && eDesk && desktop === eDesk) || (identity && eIdent && identity === eIdent)) {
+        return j;
+      }
+    }
+  }
+  return -1;
+}
+
+function pickPlayersToResume(livePlayers, savedEntries) {
+  var players = Array.isArray(livePlayers) ? livePlayers : [];
+  var entries = Array.isArray(savedEntries) ? savedEntries : [];
+  var used = {};
+  var out = [];
+  for (var i = 0; i < players.length; i++) {
+    var p = players[i];
+    if (!p || p.isPlaying || !p.canPlay) continue;
+    var idx = findMatchingPausedIndex(p, entries, used);
+    if (idx >= 0) {
+      used[idx] = true;
+      out.push(p);
+    }
+  }
+  return out;
+}

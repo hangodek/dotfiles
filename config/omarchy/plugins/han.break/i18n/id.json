@@ -37,6 +37,7 @@
   "panel.prefIdleReset": "Smart idle reset",
   "panel.prefRespectInhibitors": "Hormati inhibitor video/rapat",
   "panel.prefPauseMedia": "Jeda media saat istirahat",
+  "panel.prefResumeMedia": "Lanjutkan media setelah istirahat",
   "panel.prefDeferPrayer": "Tunda saat dekat waktu adzan",
   "panel.valMin": "%1m",
   "panel.valSec": "%1d",

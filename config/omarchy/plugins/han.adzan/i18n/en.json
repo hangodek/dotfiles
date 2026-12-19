@@ -42,6 +42,7 @@
   "panel.preLockWindow": "Lock before adzan",
   "panel.minPrayerWait": "Min wait after adzan",
   "panel.pauseMedia": "Pause media on prayer lock",
+  "panel.resumeMedia": "Resume media after prayer lock",
   "panel.testLock": "Preview Prayer Lock",
   "panel.minutesShort": "%1m",
   "lock.approachingEyebrow": "APPROACHING %1 · %2",

@@ -203,6 +203,23 @@ const manyKeys = Object.fromEntries(Array.from({ length: 24 }, (_, i) => [`2026-
 const pruned = ctx.pruneResolvedKeys(manyKeys, 16);
 assert.equal(Object.keys(pruned).length, 16);
 
+// Shared media pause/resume snapshot coordination helpers
+const mediaNow = 2_000_000;
+const mSnap = ctx.mergePausedEntries([], [
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A" }
+], "han.adzan", mediaNow);
+const mSnapMerged = ctx.mergePausedEntries(mSnap, [
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance1", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Clip B" }
+], "han.break", mediaNow + 5000);
+assert.equal(mSnapMerged.length, 2);
+const mResumed = ctx.pickPlayersToResume([
+  { dbusName: "org.mpris.MediaPlayer2.spotify", identity: "Spotify", desktopEntry: "spotify", trackTitle: "Track A", isPlaying: false, canPlay: true },
+  { dbusName: "org.mpris.MediaPlayer2.chromium.instance1", identity: "Chromium", desktopEntry: "chromium", trackTitle: "Clip B", isPlaying: false, canPlay: true },
+  { dbusName: "org.mpris.MediaPlayer2.mpv", identity: "mpv", desktopEntry: "mpv", trackTitle: "Manual", isPlaying: false, canPlay: true }
+], mSnapMerged);
+assert.equal(mResumed.length, 2);
+assert.equal(ctx.prunePausedEntries(mSnapMerged, mediaNow + 5 * 3600 * 1000, 4 * 3600 * 1000).length, 0);
+
 // Static QML safety assertions
 for (const qmlFile of ["BarWidget.qml", "LockOverlay.qml"]) {
   const qmlSrc = fs.readFileSync(path.join(pluginDir, qmlFile), "utf8");
@@ -217,5 +234,7 @@ assert.ok(lockQml.includes("currentTimeMs"));
 const barQml = fs.readFileSync(path.join(pluginDir, "BarWidget.qml"), "utf8");
 assert.ok(barQml.includes("PrepareForSleep"));
 assert.ok(barQml.includes("LidClosed"));
+assert.ok(barQml.includes("resumeMediaAfterLock"));
+assert.ok(barQml.includes("sharedMediaPausedPath"));
 
 console.log("ALL PRAYER MATH TESTS PASSED");

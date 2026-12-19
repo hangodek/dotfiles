@@ -42,6 +42,7 @@
   "panel.preLockWindow": "Kunci sebelum adzan",
   "panel.minPrayerWait": "Minimal tunggu setelah adzan",
   "panel.pauseMedia": "Jeda media saat layar dikunci",
+  "panel.resumeMedia": "Lanjutkan media setelah kunci selesai",
   "panel.testLock": "Pratinjau Kunci Sholat",
   "panel.minutesShort": "%1m",
   "lock.approachingEyebrow": "MENUJU %1 · %2",
