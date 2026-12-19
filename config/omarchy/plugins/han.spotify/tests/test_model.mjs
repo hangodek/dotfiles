@@ -86,6 +86,29 @@ assert.equal(
   false
 );
 
+// 5b. Synced lyrics sanitization & binary search lookup.
+const rawLyrics = [
+  { t: 12.5, text: "Second\nline" },
+  { t: 2.0, text: "<img src=x>First line" },
+  { t: -5, text: "Invalid negative" },
+  { t: "NaN", text: "Invalid nan" },
+  { t: 25.0, text: "T".repeat(300) },
+];
+const cleanLyrics = context.sanitizeLyricLines(rawLyrics, 500);
+assert.equal(cleanLyrics.length, 3);
+assert.equal(cleanLyrics[0].t, 2.0);
+assert.equal(cleanLyrics[2].text.length, 200);
+assert.equal(context.findActiveLyricIndex(cleanLyrics, 0.5), -1);
+assert.equal(context.findActiveLyricIndex(cleanLyrics, 2.0), 0);
+assert.equal(context.findActiveLyricIndex(cleanLyrics, 12.4), 0);
+assert.equal(context.findActiveLyricIndex(cleanLyrics, 12.5), 1);
+assert.equal(context.findActiveLyricIndex(cleanLyrics, 99.0), 2);
+assert.equal(context.activeLyricText(cleanLyrics, 12.6), "Second line");
+assert.equal(context.activeLyricText(cleanLyrics, 1.0), "");
+assert.equal(context.lyricLineDurationMs(cleanLyrics, 2.0), 10000);
+assert.equal(context.lyricLineDurationMs(cleanLyrics, 26.0), 4000);
+assert.equal(context.lyricLineDurationMs([{ t: 1.0, text: "A" }, { t: 4.2, text: "B" }], 1.5), 3200);
+
 // 6. Verify SpotifyWidget.qml safety invariants and complete i18n coverage.
 const qml = fs.readFileSync(path.join(pluginDir, "SpotifyWidget.qml"), "utf8");
 assert.match(qml, /component PlainText:\s*Text\s*\{[\s\S]*textFormat:\s*Text\.PlainText/);

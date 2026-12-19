@@ -36,5 +36,6 @@
   "controls.like": "Save to Liked Songs",
   "controls.shuffle": "Shuffle",
   "controls.repeat": "Repeat",
-  "controls.volume": "Spotify stream volume"
+  "controls.volume": "Spotify stream volume",
+  "controls.lyrics": "Synced lyrics in bar"
 }

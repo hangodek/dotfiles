@@ -36,5 +36,6 @@
   "controls.like": "Simpan ke Lagu Disukai",
   "controls.shuffle": "Acak",
   "controls.repeat": "Ulangi",
-  "controls.volume": "Volume stream Spotify"
+  "controls.volume": "Volume stream Spotify",
+  "controls.lyrics": "Lirik sinkron di bar"
 }

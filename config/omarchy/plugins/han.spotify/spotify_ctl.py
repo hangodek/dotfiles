@@ -5,12 +5,17 @@ Handles Hyprland special:spotify window management, Chrome extension detection,
 and Unix-domain RPC calls to han-spotify-bridge-host.
 """
 
+import hashlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 
 def runtime_dir() -> str:
@@ -454,9 +459,326 @@ def cmd_rpc(method: str, params_json: str = "{}") -> dict:
         sock.close()
 
 
+LRCLIB_BASE_URL = "https://lrclib.net"
+LRCLIB_USER_AGENT = "han.spotify-omarchy/1.0 (https://lrclib.net)"
+LYRICS_TIMEOUT_SEC = 4.0
+LYRICS_MAX_BYTES = 262144
+LYRICS_MAX_LINES = 500
+LYRICS_MAX_TEXT_LEN = 200
+LYRICS_NOT_FOUND_TTL_SEC = 86400
+_LRC_TIME_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_FEAT_SUFFIX_RE = re.compile(r"\s*[\(\[](?:feat\.?|ft\.?|with)\s+[^\)\]]+[\)\]]", re.IGNORECASE)
+_VERSION_SUFFIX_RE = re.compile(r"\s*-\s*(?:\d{4}\s+)?(?:remaster(?:ed)?|radio edit|single version|bonus track|live.*|acoustic.*|instrumental.*|deluxe.*)$", re.IGNORECASE)
+
+
+class _StrictLrclibRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme != "https" or parsed.netloc != "lrclib.net":
+            raise urllib.error.HTTPError(newurl, code, "blocked_redirect", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def lyrics_cache_dir() -> str:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "han.spotify", "lyrics")
+
+
+def _clean_text(value: object, max_len: int = LYRICS_MAX_TEXT_LEN) -> str:
+    raw = _CTRL_CHARS_RE.sub(" ", str("" if value is None else value))
+    return " ".join(raw.split())[:max_len]
+
+
+def _normalize_match_text(value: str) -> str:
+    s = _clean_text(value, 140).lower()
+    s = _FEAT_SUFFIX_RE.sub("", s)
+    s = _VERSION_SUFFIX_RE.sub("", s)
+    return " ".join(s.split())
+
+
+def _primary_artist(artist: str) -> str:
+    clean = _clean_text(artist, 140)
+    if not clean:
+        return ""
+    for sep in (",", ";", " & ", " feat.", " ft."):
+        if sep in clean.lower():
+            idx = clean.lower().find(sep)
+            part = clean[:idx].strip()
+            if part:
+                return part
+    return clean
+
+
+def parse_lrc(raw_lrc: str) -> list[dict]:
+    if not isinstance(raw_lrc, str) or not raw_lrc.strip():
+        return []
+    entries: list[dict] = []
+    seen: set[tuple[float, str]] = set()
+    for raw_line in raw_lrc.splitlines():
+        tags = list(_LRC_TIME_RE.finditer(raw_line))
+        if not tags:
+            continue
+        text = _clean_text(_LRC_TIME_RE.sub("", raw_line), LYRICS_MAX_TEXT_LEN)
+        if not text:
+            continue
+        for m in tags:
+            mins = int(m.group(1))
+            secs = int(m.group(2))
+            frac_raw = m.group(3) or "0"
+            frac = int(frac_raw) / (10 ** len(frac_raw))
+            t = round(mins * 60 + secs + frac, 3)
+            if t < 0 or t > 86400:
+                continue
+            dedupe_key = (t, text)
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            entries.append({"t": t, "text": text})
+    entries.sort(key=lambda item: item["t"])
+    return entries[:LYRICS_MAX_LINES]
+
+
+def _lyrics_track_key(title: str, artist: str, duration: float) -> str:
+    dur_bucket = int(round(duration)) if duration > 0 else 0
+    return f"{title.strip().lower()}|{artist.strip().lower()}|{dur_bucket}"
+
+
+def _lyrics_cache_path(track_key: str) -> str:
+    digest = hashlib.sha256(track_key.encode("utf-8")).hexdigest()[:24]
+    return os.path.join(lyrics_cache_dir(), f"{digest}.json")
+
+
+def _read_lyrics_cache(path: str, track_key: str) -> dict | None:
+    try:
+        if os.path.getsize(path) > LYRICS_MAX_BYTES:
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("trackKey") != track_key:
+        return None
+    status = data.get("status")
+    if status == "not_found":
+        saved_at = float(data.get("cachedAt") or 0)
+        if (time.time() - saved_at) > LYRICS_NOT_FOUND_TTL_SEC:
+            return None
+    if status not in ("synced", "instrumental", "not_found"):
+        return None
+    raw_lines = data.get("lines")
+    lines: list[dict] = []
+    if isinstance(raw_lines, list):
+        for item in raw_lines[:LYRICS_MAX_LINES]:
+            if not isinstance(item, dict):
+                continue
+            t = item.get("t")
+            txt = _clean_text(item.get("text"), LYRICS_MAX_TEXT_LEN)
+            if isinstance(t, (int, float)) and 0 <= t <= 86400 and txt:
+                lines.append({"t": round(float(t), 3), "text": txt})
+    return {
+        "ok": True,
+        "status": status,
+        "source": "cache",
+        "trackKey": track_key,
+        "lines": lines,
+    }
+
+
+def _write_lyrics_cache(path: str, payload: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        record = {
+            "trackKey": payload.get("trackKey", ""),
+            "status": payload.get("status", "not_found"),
+            "lines": payload.get("lines", []),
+            "cachedAt": int(time.time()),
+        }
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(record, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def lrclib_get_json(endpoint: str, query: dict) -> tuple[int, dict | list | None]:
+    if endpoint not in ("/api/get", "/api/search"):
+        return (400, None)
+    qs = urllib.parse.urlencode({k: v for k, v in query.items() if v is not None and str(v) != ""})
+    url = f"{LRCLIB_BASE_URL}{endpoint}?{qs}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": LRCLIB_USER_AGENT,
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    opener = urllib.request.build_opener(_StrictLrclibRedirect())
+    try:
+        with opener.open(req, timeout=LYRICS_TIMEOUT_SEC) as resp:
+            raw = resp.read(LYRICS_MAX_BYTES + 1)
+            if len(raw) > LYRICS_MAX_BYTES:
+                return (413, None)
+            data = json.loads(raw.decode("utf-8", "replace"))
+            return (resp.status, data if isinstance(data, (dict, list)) else None)
+    except urllib.error.HTTPError as exc:
+        return (exc.code, None)
+    except Exception:
+        return (0, None)
+
+
+def pick_best_lrclib_match(results: list, title: str, artist: str, duration: float) -> dict | None:
+    norm_title = _normalize_match_text(title)
+    norm_artist = _normalize_match_text(_primary_artist(artist))
+    best = None
+    best_score = -1.0
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        synced = item.get("syncedLyrics")
+        is_inst = item.get("instrumental") is True
+        if not (isinstance(synced, str) and synced.strip()) and not is_inst:
+            continue
+        cand_title = _normalize_match_text(str(item.get("trackName") or item.get("name") or ""))
+        cand_artist = _normalize_match_text(str(item.get("artistName") or ""))
+        score = 0.0
+        if isinstance(synced, str) and synced.strip():
+            score += 40.0
+        if cand_title and norm_title:
+            if cand_title == norm_title:
+                score += 50.0
+            elif norm_title in cand_title or cand_title in norm_title:
+                score += 25.0
+            else:
+                continue
+        if cand_artist and norm_artist:
+            if cand_artist == norm_artist:
+                score += 35.0
+            elif norm_artist in cand_artist or cand_artist in norm_artist:
+                score += 20.0
+            else:
+                continue
+        cand_dur = float(item.get("duration") or 0)
+        if duration > 0 and cand_dur > 0:
+            diff = abs(cand_dur - duration)
+            if diff <= 2.5:
+                score += 30.0
+            elif diff <= 6.0:
+                score += 18.0
+            elif diff <= 15.0:
+                score += 5.0
+            else:
+                score -= min(30.0, diff)
+        if score > best_score:
+            best_score = score
+            best = item
+    return best if best_score >= 60.0 else None
+
+
+def _record_to_lyrics_payload(record: dict, track_key: str) -> dict | None:
+    if not isinstance(record, dict):
+        return None
+    raw_synced = record.get("syncedLyrics")
+    if isinstance(raw_synced, str) and raw_synced.strip():
+        lines = parse_lrc(raw_synced)
+        if lines:
+            return {
+                "ok": True,
+                "status": "synced",
+                "source": "lrclib",
+                "trackKey": track_key,
+                "lines": lines,
+            }
+    if record.get("instrumental") is True:
+        return {
+            "ok": True,
+            "status": "instrumental",
+            "source": "lrclib",
+            "trackKey": track_key,
+            "lines": [],
+        }
+    return None
+
+
+def cmd_lyrics(params_json: str = "{}") -> dict:
+    try:
+        params = json.loads(params_json) if params_json else {}
+    except Exception:
+        return {"ok": False, "status": "error", "error": "invalid_params_json", "lines": []}
+    if not isinstance(params, dict):
+        return {"ok": False, "status": "error", "error": "invalid_params_json", "lines": []}
+
+    title = _clean_text(params.get("title"), 140)
+    artist = _clean_text(params.get("artist"), 140)
+    album = _clean_text(params.get("album"), 120)
+    try:
+        duration = float(params.get("duration") or 0)
+    except Exception:
+        duration = 0.0
+    if not (0 <= duration <= 86400):
+        duration = 0.0
+
+    if not title:
+        return {"ok": True, "status": "not_found", "source": "local", "trackKey": "", "lines": []}
+
+    track_key = _lyrics_track_key(title, artist, duration)
+    cache_path = _lyrics_cache_path(track_key)
+    cached = _read_lyrics_cache(cache_path, track_key)
+    if cached is not None:
+        return cached
+
+    primary = _primary_artist(artist)
+    get_query: dict[str, object] = {"track_name": title, "artist_name": primary or artist}
+    if album:
+        get_query["album_name"] = album
+    if duration > 0:
+        get_query["duration"] = int(round(duration))
+
+    saw_network_error = False
+    code, data = lrclib_get_json("/api/get", get_query)
+    if code == 200 and isinstance(data, dict):
+        payload = _record_to_lyrics_payload(data, track_key)
+        if payload is not None:
+            _write_lyrics_cache(cache_path, payload)
+            return payload
+    elif code == 0:
+        saw_network_error = True
+
+    clean_title = _normalize_match_text(title) or title
+    search_queries = [{"track_name": clean_title, "artist_name": primary or artist}]
+    if primary and primary != artist:
+        search_queries.append({"track_name": clean_title, "artist_name": artist})
+    for sq in search_queries:
+        scode, sdata = lrclib_get_json("/api/search", sq)
+        if scode == 200 and isinstance(sdata, list):
+            best = pick_best_lrclib_match(sdata, title, artist, duration)
+            if best is not None:
+                payload = _record_to_lyrics_payload(best, track_key)
+                if payload is not None:
+                    _write_lyrics_cache(cache_path, payload)
+                    return payload
+        elif scode == 0:
+            saw_network_error = True
+
+    if saw_network_error:
+        return {"ok": False, "status": "error", "error": "lrclib_network_error", "trackKey": track_key, "lines": []}
+
+    not_found = {
+        "ok": True,
+        "status": "not_found",
+        "source": "lrclib",
+        "trackKey": track_key,
+        "lines": [],
+    }
+    _write_lyrics_cache(cache_path, not_found)
+    return not_found
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
-        print(json.dumps({"ok": False, "error": "usage: spotify_ctl.py <status|ensure|toggle-window|hide-window|rpc>"}))
+        print(json.dumps({"ok": False, "error": "usage: spotify_ctl.py <status|ensure|toggle-window|hide-window|rpc|lyrics>"}))
         return 1
 
     action = argv[1]
@@ -478,6 +800,10 @@ def main(argv: list[str]) -> int:
         return 0
     if action == "setup-extension":
         print(json.dumps({"ok": True, "status": cmd_setup_extension()}, separators=(",", ":")))
+        return 0
+    if action == "lyrics":
+        params_json = argv[2] if len(argv) >= 3 else "{}"
+        print(json.dumps(cmd_lyrics(params_json), ensure_ascii=False, separators=(",", ":")))
         return 0
     if action == "rpc":
         if len(argv) < 3:

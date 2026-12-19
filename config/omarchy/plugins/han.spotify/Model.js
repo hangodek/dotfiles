@@ -240,6 +240,64 @@ function sanitizeBridgeState(raw) {
   }
 }
 
+function sanitizeLyricLines(rawLines, maxLines) {
+  var list = Array.isArray(rawLines) ? rawLines : []
+  var cap = typeof maxLines === "number" && maxLines > 0 ? maxLines : 500
+  var out = []
+  for (var i = 0; i < list.length && out.length < cap; i++) {
+    var entry = list[i]
+    if (!entry || typeof entry !== "object") continue
+    var t = Number(entry.t)
+    if (!isFinite(t) || t < 0 || t > 86400) continue
+    var text = sanitizeText(entry.text, 200)
+    if (!text) continue
+    out.push({ t: t, text: text })
+  }
+  out.sort(function(a, b) { return a.t - b.t })
+  return out
+}
+
+function findActiveLyricIndex(lines, posSec) {
+  var list = Array.isArray(lines) ? lines : []
+  if (list.length === 0) return -1
+  var pos = Number(posSec)
+  if (!isFinite(pos) || pos < 0) return -1
+  if (pos < Number(list[0].t)) return -1
+  var lo = 0
+  var hi = list.length - 1
+  var ans = -1
+  while (lo <= hi) {
+    var mid = (lo + hi) >> 1
+    var t = Number(list[mid].t)
+    if (t <= pos) {
+      ans = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  return ans
+}
+
+function activeLyricText(lines, posSec) {
+  var idx = findActiveLyricIndex(lines, posSec)
+  if (idx < 0 || !Array.isArray(lines) || idx >= lines.length) return ""
+  return String(lines[idx].text || "")
+}
+
+function lyricLineDurationMs(lines, posSec) {
+  var idx = findActiveLyricIndex(lines, posSec)
+  if (idx < 0 || !Array.isArray(lines) || idx >= lines.length) return 3500
+  var curT = Number(lines[idx].t)
+  if (idx + 1 < lines.length) {
+    var nextT = Number(lines[idx + 1].t)
+    if (isFinite(nextT) && isFinite(curT) && nextT > curT) {
+      return Math.max(900, Math.min(10000, Math.round((nextT - curT) * 1000)))
+    }
+  }
+  return 4000
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     sanitizeText: sanitizeText,
@@ -256,6 +314,10 @@ if (typeof module !== "undefined") {
     sanitizeTrackList: sanitizeTrackList,
     sanitizeLibraryItem: sanitizeLibraryItem,
     sanitizeLibraryList: sanitizeLibraryList,
-    sanitizeBridgeState: sanitizeBridgeState
+    sanitizeBridgeState: sanitizeBridgeState,
+    sanitizeLyricLines: sanitizeLyricLines,
+    findActiveLyricIndex: findActiveLyricIndex,
+    activeLyricText: activeLyricText,
+    lyricLineDurationMs: lyricLineDurationMs
   }
 }

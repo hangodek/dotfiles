@@ -16,9 +16,10 @@ BarWidget {
   // Optional preview properties for `omarchy agent look plugin --set ...`.
   property string previewTitle: ""
   property string previewArtist: ""
+  property string previewLyric: ""
   property bool previewPlaying: false
 
-  readonly property bool isPreviewMode: previewTitle !== "" || previewArtist !== "" || previewPlaying
+  readonly property bool isPreviewMode: previewTitle !== "" || previewArtist !== "" || previewLyric !== "" || previewPlaying
 
   // PanelCoordinator lifecycle contract expected by Bar.findPanelWidget / Bar.requestPopout.
   property bool panelOpened: false
@@ -57,14 +58,29 @@ BarWidget {
   property bool seekDragging: false
   property real seekPreviewSec: 0
   property real livePosSec: 0
+  property real lastPosSyncSec: 0
+  property double lastPosSyncMs: 0
+  property real lastMprisRawPos: -1
   property double lastManualSeekMs: 0
   property bool restartingChrome: false
   property var rpcQueue: []
   property string activeRpcMethod: ""
   property var activeRpcParams: ({})
 
+  property bool lyricsOverrideActive: false
+  property bool lyricsOverrideValue: true
+  property var lyricsLines: []
+  property string lyricsStatus: "idle"
+  property string lyricsTrackKey: ""
+  property string activeLyricsFetchKey: ""
+  property string displayedBarText: ""
+  property string pendingBarText: ""
+  property bool displayedTextIsLyric: false
+
   readonly property bool showTrackInBar: setting("showTrackInBar", true) !== false
-  readonly property int maxBarWidth: Math.max(80, Math.min(300, Number(setting("maxBarWidth", 180)) || 180))
+  readonly property bool showLyricsInBar: root.lyricsOverrideActive ? root.lyricsOverrideValue : (setting("showLyricsInBar", true) !== false)
+  readonly property real lyricsOffsetSec: Math.max(-2.0, Math.min(2.0, (Number(setting("lyricsOffsetMs", 0)) || 0) / 1000.0))
+  readonly property int maxBarWidth: Math.max(80, Math.min(560, Number(setting("maxBarWidth", 380)) || 380))
   readonly property string ctlPath: decodeURIComponent(String(Qt.resolvedUrl("spotify_ctl.py")).replace(/^file:\/\//, ""))
   readonly property string bridgeStatePath: {
     var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
@@ -121,8 +137,69 @@ BarWidget {
   }
 
   readonly property bool barLabelShown: !root.bar || (!root.bar.vertical && root.showTrackInBar && root.displayTitle !== "")
-  readonly property string compactBarText: root.displayTitle + (root.displayArtist ? " · " + root.displayArtist : "")
-  readonly property real scrollingDurationMs: Math.max(6000, pillTextProbe.implicitWidth * 25)
+  readonly property bool barVisibleForTick: root.visible
+    && !!root.bar
+    && !root.bar.barHidden
+    && !root.underFullscreen
+    && !root.bar.sessionLocked
+    && !root.bar.vertical
+  readonly property string currentTrackLyricsKey: root.displayTitle.trim().toLowerCase() + "|" + root.displayArtist.trim().toLowerCase()
+  // Compensate for exit-fade (70ms), enter-fade settle (~80ms), and minor Chrome/LRCLIB
+  // audio-to-UI lag so each incoming lyric lands on the beat.
+  readonly property real transitionLeadSec: (!root.isPreviewMode
+    && !Style.reduceMotion
+    && root.barVisibleForTick
+    && root.displayedBarText !== "") ? 0.55 : 0.0
+  readonly property real effectiveLyricPosSec: Math.max(0, root.livePosSec + root.lyricsOffsetSec + root.transitionLeadSec)
+  readonly property int activeLyricIndex: (previewLyric === ""
+    && root.showLyricsInBar
+    && root.isPlaying
+    && root.lyricsStatus === "synced"
+    && root.lyricsTrackKey === root.currentTrackLyricsKey)
+    ? Model.findActiveLyricIndex(root.lyricsLines, root.effectiveLyricPosSec)
+    : -1
+  readonly property string currentLyricLine: {
+    if (previewLyric !== "") return Model.sanitizeText(previewLyric, 200)
+    if (root.activeLyricIndex < 0 || root.activeLyricIndex >= root.lyricsLines.length) return ""
+    return String(root.lyricsLines[root.activeLyricIndex].text || "")
+  }
+  readonly property bool showingLyricInBar: root.currentLyricLine !== ""
+  readonly property int currentLyricWindowMs: {
+    if (!root.showingLyricInBar || previewLyric !== "") return 3500
+    var idx = root.activeLyricIndex
+    if (idx < 0 || idx >= root.lyricsLines.length) return 3500
+    var curT = Number(root.lyricsLines[idx].t)
+    if (idx + 1 < root.lyricsLines.length) {
+      var nextT = Number(root.lyricsLines[idx + 1].t)
+      if (isFinite(nextT) && isFinite(curT) && nextT > curT) {
+        return Math.max(900, Math.min(10000, Math.round((nextT - curT) * 1000)))
+      }
+    }
+    return 4000
+  }
+  readonly property int lyricScrollPauseMs: Math.min(100, Math.max(40, Math.round(root.currentLyricWindowMs * 0.03)))
+  readonly property int lyricScrollTailMs: Math.min(140, Math.max(60, Math.round(root.currentLyricWindowMs * 0.05)))
+  readonly property real lyricScrollMoveMs: {
+    var overflow = Math.max(0, pillTextProbe.implicitWidth - scrollClip.targetClipWidth)
+    var budget = Math.max(450, root.currentLyricWindowMs - root.lyricScrollPauseMs - root.lyricScrollTailMs - 200)
+    // Pace scroll across the full line window so it finishes right as the next line enters,
+    // while preventing ultra-slow crawls during long instrumental gaps.
+    var maxSlow = Math.max(5200, overflow * 35)
+    return Math.min(budget, maxSlow)
+  }
+  readonly property bool shouldAnimateLineSwap: !root.isPreviewMode
+    && !Style.reduceMotion
+    && root.visible
+    && !!root.bar
+    && !root.bar.barHidden
+    && !root.underFullscreen
+    && !root.bar.sessionLocked
+    && root.displayedBarText !== ""
+    && root.compactBarText !== ""
+  readonly property string compactBarText: root.showingLyricInBar
+    ? root.currentLyricLine
+    : (root.displayTitle + (root.displayArtist ? " · " + root.displayArtist : ""))
+  readonly property real scrollingDurationMs: Math.max(5000, pillTextProbe.implicitWidth * 22)
 
   implicitWidth: pillRow.implicitWidth + Style.space(14)
   implicitHeight: barSize
@@ -201,15 +278,112 @@ BarWidget {
     Qt.callLater(function() { root.popoutSwitchClosing = false })
   }
 
+  function currentEstimatedPosSec() {
+    if (root.lastPosSyncMs > 0) {
+      return root.lastPosSyncSec + Math.max(0, (Date.now() - root.lastPosSyncMs) / 1000)
+    }
+    return root.livePosSec
+  }
+
+  function scheduleNextLyricWake() {
+    if (root.isPreviewMode
+      || !root.isPlaying
+      || root.seekDragging
+      || !root.barVisibleForTick
+      || !root.barLabelShown
+      || !root.showLyricsInBar
+      || root.lyricsStatus !== "synced"
+      || root.lyricsTrackKey !== root.currentTrackLyricsKey
+      || root.lyricsLines.length === 0) {
+      nextLyricTimer.stop()
+      return
+    }
+    var est = root.currentEstimatedPosSec()
+    var eff = Math.max(0, est + root.lyricsOffsetSec + root.transitionLeadSec)
+    var idx = Model.findActiveLyricIndex(root.lyricsLines, eff)
+    var nextIdx = idx + 1
+    if (nextIdx >= root.lyricsLines.length) {
+      nextLyricTimer.stop()
+      return
+    }
+    var nextT = Number(root.lyricsLines[nextIdx].t)
+    if (!isFinite(nextT)) {
+      nextLyricTimer.stop()
+      return
+    }
+    // Sleep directly until the next lyric timestamp (+12ms guard so the boundary is crossed cleanly).
+    var delayMs = Math.max(15, Math.min(60000, Math.round((nextT - eff) * 1000) + 12))
+    nextLyricTimer.interval = delayMs
+    nextLyricTimer.restart()
+  }
+
   function syncPositionFromSource() {
     if (root.seekDragging) return
     if (Date.now() - root.lastManualSeekMs < 1200) return
     if (root.activePlayer && root.activePlayer.positionSupported) {
-      root.livePosSec = Math.max(0, Number(root.activePlayer.position) || 0)
+      var pos = Math.max(0, Number(root.activePlayer.position) || 0)
+      root.livePosSec = pos
+      root.lastPosSyncSec = pos
+      root.lastPosSyncMs = Date.now()
+      root.lastMprisRawPos = pos
     } else {
       var parsed = Model.parseClockTimeToSec(root.bridgeState.positionText)
-      if (parsed >= 0) root.livePosSec = parsed
+      if (parsed >= 0) {
+        root.livePosSec = parsed
+        root.lastPosSyncSec = parsed
+        root.lastPosSyncMs = Date.now()
+      }
     }
+    root.scheduleNextLyricWake()
+  }
+
+  function clearLyricsState() {
+    nextLyricTimer.stop()
+    root.lyricsLines = []
+    root.lyricsStatus = "idle"
+    root.lyricsTrackKey = ""
+  }
+
+  function scheduleLyricsFetch() {
+    if (root.isPreviewMode || !root.showLyricsInBar) return
+    if (!root.displayTitle) {
+      lyricsDebounce.stop()
+      root.clearLyricsState()
+      return
+    }
+    var key = root.currentTrackLyricsKey
+    if (root.lyricsTrackKey !== key) {
+      root.clearLyricsState()
+    } else if (root.lyricsStatus === "synced" || root.lyricsStatus === "instrumental" || root.lyricsStatus === "not_found") {
+      return
+    }
+    if (root.activeLyricsFetchKey === key) return
+    lyricsDebounce.restart()
+  }
+
+  function fetchLyricsNow() {
+    if (root.isPreviewMode || !root.showLyricsInBar || !root.displayTitle) return
+    var key = root.currentTrackLyricsKey
+    if (root.lyricsTrackKey === key && (root.lyricsStatus === "synced" || root.lyricsStatus === "instrumental" || root.lyricsStatus === "not_found")) {
+      return
+    }
+    if (lyricsProc.running) return
+    root.activeLyricsFetchKey = key
+    if (root.lyricsTrackKey !== key) {
+      root.lyricsLines = []
+      root.lyricsTrackKey = key
+    }
+    root.lyricsStatus = "loading"
+    var payload = {
+      title: root.displayTitle,
+      artist: root.displayArtist,
+      album: root.displayAlbum,
+      duration: root.durationSec > 0 ? Math.round(root.durationSec) : 0
+    }
+    lyricsProc.stdoutBuffer = ""
+    lyricsProc.fetchKey = key
+    lyricsProc.command = ["python3", "-S", root.ctlPath, "lyrics", JSON.stringify(payload)]
+    lyricsProc.running = true
   }
 
   function openContextCached(href, title, rowIndex, forceRefresh) {
@@ -342,7 +516,10 @@ BarWidget {
     if (root.durationSec <= 0) return
     var clamped = Math.max(0, Math.min(root.durationSec, Number(targetSec) || 0))
     root.livePosSec = clamped
+    root.lastPosSyncSec = clamped
+    root.lastPosSyncMs = Date.now()
     root.lastManualSeekMs = Date.now()
+    root.scheduleNextLyricWake()
     if (root.bridgeConnected) {
       root.enqueueRpc("seekTo", {
         seconds: clamped,
@@ -443,11 +620,36 @@ BarWidget {
     } catch (_err) {}
   }
 
-  Component.onCompleted: {
-    if (!isPreviewMode) {
-      runStatusCmd("status")
+  function applyCompactBarText(immediate) {
+    var nextText = root.compactBarText
+    var nextIsLyric = root.showingLyricInBar
+    if (immediate || !root.shouldAnimateLineSwap) {
+      lyricSwapAnim.stop()
+      lyricScrollAnim.stop()
+      titleScrollAnim.stop()
+      root.displayedBarText = nextText
+      root.displayedTextIsLyric = nextIsLyric
+      barLabelText.x = 0
+      barLabelText.yOffset = 0
+      barLabelText.opacity = 1
+      return
+    }
+    if (nextText === root.displayedBarText && !lyricSwapAnim.running) return
+    root.pendingBarText = nextText
+    if (!lyricSwapAnim.running) {
+      lyricSwapAnim.restart()
     }
   }
+
+  Component.onCompleted: {
+    root.applyCompactBarText(true)
+    if (!isPreviewMode) {
+      runStatusCmd("status")
+      if (root.displayTitle !== "") root.scheduleLyricsFetch()
+    }
+  }
+
+  onCompactBarTextChanged: root.applyCompactBarText(root.isPreviewMode)
 
   Connections {
     target: root.bar
@@ -460,26 +662,88 @@ BarWidget {
     }
   }
 
-  onDisplayTitleChanged: syncPositionFromSource()
-  onIsPlayingChanged: syncPositionFromSource()
+  onDisplayTitleChanged: {
+    root.lastMprisRawPos = -1
+    syncPositionFromSource()
+    scheduleLyricsFetch()
+  }
+  onDisplayArtistChanged: scheduleLyricsFetch()
+  onIsPlayingChanged: {
+    syncPositionFromSource()
+    if (root.isPlaying) {
+      scheduleLyricsFetch()
+      scheduleNextLyricWake()
+    } else {
+      nextLyricTimer.stop()
+    }
+  }
+  onShowLyricsInBarChanged: {
+    if (root.showLyricsInBar) {
+      scheduleLyricsFetch()
+      scheduleNextLyricWake()
+    } else {
+      nextLyricTimer.stop()
+    }
+  }
+  onLyricsOffsetSecChanged: scheduleNextLyricWake()
+  onBarVisibleForTickChanged: {
+    if (root.barVisibleForTick) {
+      syncPositionFromSource()
+    } else {
+      nextLyricTimer.stop()
+    }
+  }
 
   Connections {
     target: root.activePlayer
     function onPositionChanged() { root.syncPositionFromSource() }
   }
 
+  // One-shot precision wake timer that sleeps directly until the exact timestamp of the next lyric line.
+  Timer {
+    id: nextLyricTimer
+    repeat: false
+    onTriggered: {
+      root.livePosSec = root.currentEstimatedPosSec()
+      root.scheduleNextLyricWake()
+    }
+  }
+
+  // Low-frequency 1 Hz timer for progress bar, panel clock, and MPRIS seek/drift detection.
   Timer {
     id: positionTick
     interval: 1000
     repeat: true
-    running: root.panelOpened && root.isPlaying && !root.seekDragging
+    running: !root.isPreviewMode
+      && root.isPlaying
+      && !root.seekDragging
+      && (root.panelOpened || (root.barVisibleForTick && root.barLabelShown && (root.durationSec > 0 || (root.showLyricsInBar && root.lyricsStatus === "synced"))))
     onTriggered: {
+      var now = Date.now()
+      var est = root.currentEstimatedPosSec()
       if (root.activePlayer && root.activePlayer.positionSupported) {
-        root.livePosSec = Math.max(0, Number(root.activePlayer.position) || 0)
-      } else {
-        root.livePosSec = root.livePosSec + 1
+        var mprisPos = Math.max(0, Number(root.activePlayer.position) || 0)
+        // Only re-anchor when MPRIS emits a genuinely new value; never snap back to a stale cached read.
+        if (Math.abs(mprisPos - root.lastMprisRawPos) > 0.05) {
+          var jumped = Math.abs(mprisPos - est) > 0.15
+          root.lastMprisRawPos = mprisPos
+          root.lastPosSyncSec = mprisPos
+          root.lastPosSyncMs = now
+          root.livePosSec = mprisPos
+          if (jumped) root.scheduleNextLyricWake()
+          return
+        }
       }
+      root.livePosSec = est
+      if (!nextLyricTimer.running) root.scheduleNextLyricWake()
     }
+  }
+
+  Timer {
+    id: lyricsDebounce
+    interval: 300
+    repeat: false
+    onTriggered: root.fetchLyricsNow()
   }
 
   Timer {
@@ -555,6 +819,56 @@ BarWidget {
         root.pendingStatusAction = ""
         root.pendingStatusArgs = []
         root.runStatusCmd(nextAct, nextArgs)
+      }
+    }
+  }
+
+  Process {
+    id: lyricsProc
+    property string stdoutBuffer: ""
+    property string fetchKey: ""
+    stdout: SplitParser {
+      onRead: function(line) { lyricsProc.stdoutBuffer += line + "\n" }
+    }
+    onExited: function(exitCode) {
+      var doneKey = lyricsProc.fetchKey
+      lyricsProc.fetchKey = ""
+      root.activeLyricsFetchKey = ""
+      if (doneKey === root.currentTrackLyricsKey) {
+        if (exitCode === 0 && lyricsProc.stdoutBuffer.trim()) {
+          try {
+            var reply = JSON.parse(lyricsProc.stdoutBuffer.trim())
+            var st = reply && typeof reply.status === "string" ? reply.status : "error"
+            if (st === "synced") {
+              var sanitized = Model.sanitizeLyricLines(reply.lines, 500)
+              if (sanitized.length > 0) {
+                root.lyricsTrackKey = doneKey
+                root.lyricsLines = sanitized
+                root.lyricsStatus = "synced"
+                root.syncPositionFromSource()
+              } else {
+                root.lyricsTrackKey = doneKey
+                root.lyricsLines = []
+                root.lyricsStatus = "not_found"
+              }
+            } else if (st === "instrumental" || st === "not_found") {
+              root.lyricsTrackKey = doneKey
+              root.lyricsLines = []
+              root.lyricsStatus = st
+            } else {
+              root.lyricsLines = []
+              root.lyricsStatus = "error"
+            }
+          } catch (_err) {
+            root.lyricsLines = []
+            root.lyricsStatus = "error"
+          }
+        } else {
+          root.lyricsLines = []
+          root.lyricsStatus = "error"
+        }
+      } else if (root.showLyricsInBar && root.displayTitle !== "") {
+        lyricsDebounce.restart()
       }
     }
   }
@@ -678,7 +992,7 @@ BarWidget {
   PlainText {
     id: pillTextProbe
     visible: false
-    text: root.compactBarText
+    text: root.displayedBarText
     font.pixelSize: Style.font.body
   }
 
@@ -703,7 +1017,8 @@ BarWidget {
 
     Item {
       id: scrollClip
-      width: root.barLabelShown ? Math.min(root.maxBarWidth, pillTextProbe.implicitWidth) : 0
+      readonly property real targetClipWidth: root.barLabelShown ? root.maxBarWidth : 0
+      width: targetClipWidth
       height: barIcon.height
       clip: true
       visible: root.barLabelShown
@@ -711,11 +1026,13 @@ BarWidget {
 
       PlainText {
         id: barLabelText
-        text: root.compactBarText
+        property real yOffset: 0
+        text: root.displayedBarText
         color: root.bar ? root.bar.barForeground : Commons.Color.foreground
         font.pixelSize: Style.font.body
         anchors.verticalCenter: parent.verticalCenter
-        readonly property bool needsScroll: pillTextProbe.implicitWidth > scrollClip.width
+        anchors.verticalCenterOffset: yOffset
+        readonly property bool needsScroll: pillTextProbe.implicitWidth > scrollClip.targetClipWidth
         readonly property bool animating: needsScroll
           && root.isPlaying
           && root.visible
@@ -727,17 +1044,237 @@ BarWidget {
           && !root.bar.vertical
           && !Style.reduceMotion
         width: animating ? pillTextProbe.implicitWidth : scrollClip.width
+        horizontalAlignment: animating ? Text.AlignLeft : Text.AlignHCenter
         elide: animating ? Text.ElideNone : Text.ElideRight
 
-        NumberAnimation on x {
-          id: pillScrollAnim
-          running: barLabelText.animating
-          onRunningChanged: if (!running) barLabelText.x = 0
+        onAnimatingChanged: {
+          if (!animating) {
+            lyricScrollAnim.stop()
+            titleScrollAnim.stop()
+            barLabelText.x = 0
+          }
+        }
+
+        SequentialAnimation {
+          id: lyricSwapAnim
+          loops: 1
+          onRunningChanged: {
+            if (!running && root.displayedBarText !== root.compactBarText) {
+              root.applyCompactBarText(false)
+            }
+          }
+          ParallelAnimation {
+            NumberAnimation {
+              target: barLabelText
+              property: "opacity"
+              to: 0
+              duration: Style.duration(70)
+              easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+              target: barLabelText
+              property: "yOffset"
+              to: -3
+              duration: Style.duration(70)
+              easing.type: Easing.OutCubic
+            }
+          }
+          ScriptAction {
+            script: {
+              lyricScrollAnim.stop()
+              titleScrollAnim.stop()
+              barLabelText.x = 0
+              root.displayedBarText = root.pendingBarText
+              root.displayedTextIsLyric = root.showingLyricInBar
+              barLabelText.yOffset = 4
+            }
+          }
+          ParallelAnimation {
+            NumberAnimation {
+              target: barLabelText
+              property: "opacity"
+              to: 1
+              duration: Style.duration(130)
+              easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+              target: barLabelText
+              property: "yOffset"
+              to: 0
+              duration: Style.duration(130)
+              easing.type: Easing.OutCubic
+            }
+          }
+        }
+
+        SequentialAnimation {
+          id: lyricScrollAnim
+          running: barLabelText.animating && root.displayedTextIsLyric && !lyricSwapAnim.running
+          loops: 1
+          ScriptAction { script: barLabelText.x = 0 }
+          PauseAnimation { duration: Style.duration(root.lyricScrollPauseMs) }
+          NumberAnimation {
+            target: barLabelText
+            property: "x"
+            from: 0
+            to: Math.min(0, scrollClip.targetClipWidth - pillTextProbe.implicitWidth)
+            duration: Style.duration(root.lyricScrollMoveMs)
+            easing.type: Easing.Linear
+          }
+        }
+
+        NumberAnimation {
+          id: titleScrollAnim
+          target: barLabelText
+          property: "x"
+          running: barLabelText.animating && !root.displayedTextIsLyric && !lyricSwapAnim.running
           loops: Animation.Infinite
           duration: Style.duration(root.scrollingDurationMs)
-          from: scrollClip.width
+          from: scrollClip.targetClipWidth
           to: -pillTextProbe.implicitWidth
           easing.type: Easing.Linear
+        }
+      }
+    }
+
+    // Mini equalizer on the right to balance the Spotify icon symmetrically (GPU yScale only).
+    Item {
+      id: barEqualizer
+      visible: root.barLabelShown
+      width: Style.space(12)
+      height: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+
+      readonly property bool animating: root.isPlaying && root.barVisibleForTick && !Style.reduceMotion
+      readonly property real barMaxH: Style.space(11)
+      readonly property color barColor: root.isPlaying
+        ? Commons.Color.accent
+        : Qt.darker(root.bar ? root.bar.barForeground : Commons.Color.foreground, root.hasTrack ? 1.35 : 1.6)
+
+      Row {
+        anchors.centerIn: parent
+        spacing: Style.space(2)
+        height: parent.height
+
+        Rectangle {
+          id: eqBar1
+          width: Style.space(2)
+          height: barEqualizer.barMaxH
+          radius: 1
+          color: barEqualizer.barColor
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(1)
+          transform: Scale {
+            id: eqScale1
+            origin.y: eqBar1.height
+            yScale: barEqualizer.animating ? 0.55 : (root.previewPlaying ? 0.64 : 0.27)
+
+            SequentialAnimation on yScale {
+              running: barEqualizer.animating
+              loops: Animation.Infinite
+              NumberAnimation { to: 0.91; duration: Style.duration(340); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.27; duration: Style.duration(280); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.64; duration: Style.duration(260); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.36; duration: Style.duration(300); easing.type: Easing.OutCubic }
+            }
+          }
+
+          Behavior on color { ColorAnimation { duration: Style.duration(160) } }
+        }
+
+        Rectangle {
+          id: eqBar2
+          width: Style.space(2)
+          height: barEqualizer.barMaxH
+          radius: 1
+          color: barEqualizer.barColor
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(1)
+          transform: Scale {
+            id: eqScale2
+            origin.y: eqBar2.height
+            yScale: barEqualizer.animating ? 0.82 : (root.previewPlaying ? 0.91 : 0.45)
+
+            SequentialAnimation on yScale {
+              running: barEqualizer.animating
+              loops: Animation.Infinite
+              NumberAnimation { to: 0.36; duration: Style.duration(260); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 1.00; duration: Style.duration(320); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.45; duration: Style.duration(280); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.82; duration: Style.duration(240); easing.type: Easing.OutCubic }
+            }
+          }
+
+          Behavior on color { ColorAnimation { duration: Style.duration(160) } }
+        }
+
+        Rectangle {
+          id: eqBar3
+          width: Style.space(2)
+          height: barEqualizer.barMaxH
+          radius: 1
+          color: barEqualizer.barColor
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(1)
+          transform: Scale {
+            id: eqScale3
+            origin.y: eqBar3.height
+            yScale: barEqualizer.animating ? 0.45 : (root.previewPlaying ? 0.55 : 0.27)
+
+            SequentialAnimation on yScale {
+              running: barEqualizer.animating
+              loops: Animation.Infinite
+              NumberAnimation { to: 0.73; duration: Style.duration(300); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.27; duration: Style.duration(250); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.91; duration: Style.duration(340); easing.type: Easing.OutCubic }
+              NumberAnimation { to: 0.36; duration: Style.duration(270); easing.type: Easing.OutCubic }
+            }
+          }
+
+          Behavior on color { ColorAnimation { duration: Style.duration(160) } }
+        }
+      }
+    }
+  }
+
+  // Thin 2px progress line along the bottom edge of the active bar pill (GPU xScale only).
+  Item {
+    id: barProgressTrack
+    visible: root.barLabelShown && (root.durationSec > 0 || root.previewPlaying)
+    anchors.left: pillRow.left
+    anchors.right: pillRow.right
+    anchors.bottom: parent.bottom
+    anchors.bottomMargin: 1
+    height: 2
+
+    readonly property real ratio: root.previewPlaying && root.durationSec <= 0
+      ? 0.42
+      : (root.durationSec > 0 ? Math.max(0, Math.min(1, root.livePosSec / root.durationSec)) : 0)
+
+    Rectangle {
+      anchors.fill: parent
+      radius: 1
+      color: root.bar ? root.bar.barForeground : Commons.Color.foreground
+      opacity: 0.10
+    }
+
+    Rectangle {
+      anchors.fill: parent
+      radius: 1
+      color: root.isPlaying
+        ? Commons.Color.accent
+        : Qt.darker(root.bar ? root.bar.barForeground : Commons.Color.foreground, 1.35)
+      opacity: root.isPlaying ? 0.85 : 0.45
+      transform: Scale {
+        origin.x: 0
+        xScale: barProgressTrack.ratio
+
+        Behavior on xScale {
+          enabled: root.barVisibleForTick && !root.isPreviewMode && !Style.reduceMotion
+          NumberAnimation {
+            duration: Style.duration(960)
+            easing.type: Easing.Linear
+          }
         }
       }
     }
@@ -841,6 +1378,19 @@ BarWidget {
               font.bold: true
               font.letterSpacing: 1
               elide: Text.ElideRight
+            }
+
+            PanelActionButton {
+              iconText: root.showLyricsInBar ? "󰨖" : "󰨗"
+              tooltipText: Model.neutralizeMarkup(strings.t("controls.lyrics"))
+              foreground: root.showLyricsInBar ? Commons.Color.accent : keyCatcher.subtle
+              hoverColor: Commons.Color.accent
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              onClicked: {
+                root.lyricsOverrideActive = true
+                root.lyricsOverrideValue = !root.showLyricsInBar
+                if (root.lyricsOverrideValue) root.scheduleLyricsFetch()
+              }
             }
 
             PanelActionButton {
