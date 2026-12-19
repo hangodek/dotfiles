@@ -17,7 +17,7 @@ hl.config({
       tap_button_map = "lrm",
       tap_to_click = true,
       tap_and_drag = true,
-      scroll_factor = 0.4,
+      scroll_factor = 0.7,
       disable_while_typing = false,
       drag_3fg = 0,
       middle_button_emulation = false,

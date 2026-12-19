@@ -42,7 +42,7 @@ bash ~/dotfiles/tests/run-all-tests.sh
 
 ### Desktop, Browser, Audio & CLI (`config/` & `local/bin/`)
 
-- **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, Roblox Studio XWayland focus/blur rules, and `Super + E` / resize bindings.
+- **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration (`scroll_factor = 0.7`), phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, Roblox Studio XWayland focus/blur rules, and `Super + E` / resize bindings.
 - **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks (`easyeffects` and `lsp-plugins-lv2` are installed automatically by `system/apply-system-tuning.sh`).
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
 - **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`monospace:size=15` resolving to `SF Mono` with `JetBrainsMono Nerd Font` icon fallback, `gamma-correct-blending=yes`, and `[tweak] surface-bit-depth=8-bit`), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `han-gaming-setup` (TuxBlox + latest GE-Proton), `studio-mcp-lazy` (lazy stdio proxy for TuxBlox `StudioMCP.exe`), `agyd`, `oc`, and `oca`.
