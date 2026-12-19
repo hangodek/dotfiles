@@ -32,6 +32,14 @@ hl.device({
   accel_profile = "flat",
 })
 
+-- Boost internal touchpad speed for native 1x scaling on 2160x1440 without
+-- affecting external USB mice.
+hl.device({
+  name = "syna0103:00-06cb:ce53-touchpad",
+  sensitivity = 0.90,
+  accel_profile = "adaptive",
+})
+
 -- Ignore the Gojodq wireless mouse's phantom HID keyboard interfaces so they
 -- cannot trigger Shift+Brightness or desync laptop keyboard modifiers.
 for _, name in ipairs({
