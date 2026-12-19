@@ -45,7 +45,8 @@ bash ~/dotfiles/tests/run-all-tests.sh
 - **Hyprland (`config/hypr/`)**: Custom pointer/touchpad acceleration, phantom Gojodq (`YJX-CHIP`) keyboard suppression, animations/borders, blur rules, Roblox Studio XWayland focus/blur rules, and `Super + E` / resize bindings.
 - **Audio (`config/easyeffects/` & `config/systemd/user/`)**: Stock PipeWire (`48kHz`, `quantum 1024`) with user-service EasyEffects applying the `Laptop` output preset (gate, compressor, 4-band multiband compressor, 10-band EQ, `Dolby ATMOS ((128K MP3)) 1.Default` `zita-convolver` IR, and limiter) across speakers and output fallbacks (`easyeffects` and `lsp-plugins-lv2` are installed automatically by `system/apply-system-tuning.sh`).
 - **Google Chrome (`config/chrome/`)**: Wayland Ozone, GPU rasterization, zero-copy VA-API flags, and automated CRX3 managed policy install for `han-spotify-bridge`.
-- **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`JetBrainsMono Nerd Font` size 15), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `han-gaming-setup` (TuxBlox + latest GE-Proton), `studio-mcp-lazy` (lazy stdio proxy for TuxBlox `StudioMCP.exe`), `agyd`, `oc`, and `oca`.
+- **Terminal & Shell (`config/foot/`, `config/bash/`, `local/bin/`)**: `foot` (`monospace:size=10` resolving to `SF Mono` with `JetBrainsMono Nerd Font` icon fallback, `gamma-correct-blending=yes`, and `[tweak] surface-bit-depth=8-bit`), Starship prompt, Git config, `omarchy-download` (`aria2c` + `yt-dlp`), `han-gaming-setup` (TuxBlox + latest GE-Proton), `studio-mcp-lazy` (lazy stdio proxy for TuxBlox `StudioMCP.exe`), `agyd`, `oc`, and `oca`.
+- **Retina-Style Global Typography (`config/fontconfig/`, `config/uwsm/`, `config/gtk-3.0/`, `config/gtk-4.0/`, `config/qtengine/`, `config/omarchy/shell.toml`)**: Grayscale AA (`rgba=none`, `lcdfilter=lcdnone`), `hintnone` with native Adobe CFF stem darkening (`FREETYPE_PROPERTIES` `cff:no-stem-darkening=0` + `darkening-parameters=500,450,1000,350,1667,350,2500,0`), optical size switching (`SF Pro Text` `<20pt` / `SF Pro Display` `>=20pt`, `New York Small/Medium/Large`, and `SF Mono` with `JetBrainsMono Nerd Font` icon fallback), global aliases for common web/UI families (`Arial`, `Helvetica`, `Helvetica Neue`, `Roboto`, `Open Sans`, `Segoe UI`, `Verdana`, `Tahoma`, `Times New Roman`, `Georgia`, `Courier New`, `Consolas`, `Menlo`, etc.), matching GTK3/GTK4/Qt settings, and `base-size = 13` in `shell.toml`. Proprietary Apple `.otf` binaries are not committed to this repository; install them locally under `~/.local/share/fonts/macfonts/` (otherwise fontconfig falls back to `inter-font` / `Noto Serif` / `JetBrainsMono Nerd Font`). Websites that download custom `@font-face` webfonts still keep those glyphs while receiving the global `hintnone` + grayscale FreeType rendering.
 - **Gaming, Roblox Studio, Concat & Windows Compatibility (`config/gamemode/gamemode.ini`, `local/bin/han-gaming-setup`, `local/bin/studio-mcp-lazy`, `hooks/post-update.d/`, `system/apply-system-tuning.sh`)**:
   - **User-space (`bootstrap.sh`)**: Symlinks `~/.config/gamemode.ini` (`desiredgov=powersave`, `igpu_power_threshold=-1`, `disable_splitlock=0`, `renice=10`, `ioprio=0`, `inhibit_screensaver=1`, and `powerprofilesctl set performance` / `omarchy-powerprofiles-set autodetect` hooks compatible with `intel_pstate` active HWP + PPD), restores **TuxBlox** (`~/.tuxblox`, Roblox Studio + Player) and latest **GE-Proton** (`~/.local/share/Steam/compatibilitytools.d/`), links `studio-mcp-lazy` (serves cached `initialize` / `tools/list` schemas for `agy` and `claude` and spawns `~/.tuxblox/studio-mcp` / Wine only on the first `tools/call`; run `studio-mcp-lazy --refresh-cache` after Studio MCP updates), and links the `omarchy update` post-update hook (`han-apps-update`). Skip via `HAN_SKIP_GAMING_SETUP=1`.
   - **System packages (`apply-system-tuning.sh`)**: Installs Intel/AMD/NVIDIA `lib32` Vulkan drivers before **Steam** (`steam`, `steam-devices`), **Lutris** (`lutris`, `umu-launcher`, `python-protobuf`, with shebang pinned to `#!/bin/python3`), **`wine-staging`** (`wine-mono`, `wine-gecko`, `winetricks`), **ProtonPlus**, **MangoHud** (`mangohud`, `lib32-mangohud`), **GameMode** (`gamemode`, `lib32-gamemode` + `gamemode` group), **Gamescope**, **Bottles** (`com.usebottles.bottles` via Flatpak/Flathub for sandboxed Windows apps), and **Concat** (`concat-bin` from AUR, Rust-powered local-first CapCut alternative video editor). Skip via `HAN_SKIP_GAMING_PACKAGES=1`.
@@ -118,6 +119,7 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   ├── hypr/                # hyprland.lua, input.lua, bindings.lua, looknfeel.lua, monitors.lua, autostart.lua
 │   ├── omarchy/
 │   │   ├── shell.json
+│   │   ├── shell.toml
 │   │   ├── extensions/omarchy-menu.jsonc
 │   │   ├── hooks/
 │   │   │   ├── post-update.d/han-apps-update
@@ -135,6 +137,11 @@ Applied automatically by `bootstrap.sh` (or standalone via `sudo bash ~/dotfiles
 │   ├── chrome/              # chrome-flags.conf + spotify-bridge/
 │   ├── gamemode/            # gamemode.ini (PPD/intel_pstate-safe GameMode tuning)
 │   ├── easyeffects/         # Laptop output preset, Dolby Atmos .irs convolver, and speaker autoload
+│   ├── fontconfig/          # conf.d/99-macos-retina.conf global HiDPI typography & aliases
+│   ├── uwsm/env.d/          # 20-font-rendering (FreeType CFF/autofitter stem darkening)
+│   ├── gtk-3.0/             # settings.ini (SF Pro Text, grayscale AA, hintnone)
+│   ├── gtk-4.0/             # settings.ini (SF Pro Text, grayscale AA, hintnone)
+│   ├── qtengine/            # config.json (SF Pro Text UI font, monospace fixed font)
 │   ├── systemd/user/        # easyeffects.service
 │   ├── foot/foot.ini
 │   ├── bash/aliases.sh

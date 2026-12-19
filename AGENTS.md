@@ -60,6 +60,7 @@
 │   │   └── autostart.lua        # Personal startup apps
 │   ├── omarchy/
 │   │   ├── shell.json           # Omarchy 4.6 shell/bar/dock configuration
+│   │   ├── shell.toml           # Omarchy shell font base-size override (13)
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
 │   │   ├── hooks/
@@ -84,8 +85,20 @@
 │   │   └── output/              # Laptop output preset (fallback + speaker default)
 │   ├── systemd/user/
 │   │   └── easyeffects.service  # Graphical-session EasyEffects background service
+│   ├── fontconfig/
+│   │   └── conf.d/
+│   │       └── 99-macos-retina.conf # Global HiDPI grayscale/hintnone & SF Pro/New York/SF Mono aliases
+│   ├── uwsm/
+│   │   └── env.d/
+│   │       └── 20-font-rendering # FreeType CFF/autofitter stem darkening properties
+│   ├── gtk-3.0/
+│   │   └── settings.ini         # GTK3 SF Pro Text, grayscale AA, hintnone
+│   ├── gtk-4.0/
+│   │   └── settings.ini         # GTK4 SF Pro Text, grayscale AA, hintnone
+│   ├── qtengine/
+│   │   └── config.json          # Qt SF Pro Text UI font and monospace fixed font
 │   ├── foot/
-│   │   └── foot.ini             # Stock JetBrainsMono font with resize-delay-ms=20
+│   │   └── foot.ini             # monospace:size=10 (SF Mono + Nerd fallback), gamma-correct-blending=yes, 8-bit tweak
 │   ├── bash/
 │   │   └── aliases.sh           # Shell aliases (agyd, oc, oca)
 │   ├── starship.toml            # Cross-shell prompt configuration

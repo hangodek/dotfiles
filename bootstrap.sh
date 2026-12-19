@@ -56,6 +56,11 @@ if [[ -f "$DOTFILES/config/omarchy/shell.json" ]]; then
   echo "    linked omarchy/shell.json"
 fi
 
+if [[ -f "$DOTFILES/config/omarchy/shell.toml" ]]; then
+  link_with_backup "$DOTFILES/config/omarchy/shell.toml" "$TARGET_HOME/.config/omarchy/shell.toml"
+  echo "    linked omarchy/shell.toml"
+fi
+
 if [[ -f "$DOTFILES/config/omarchy/extensions/omarchy-menu.jsonc" ]]; then
   link_with_backup "$DOTFILES/config/omarchy/extensions/omarchy-menu.jsonc" "$TARGET_HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
   echo "    linked omarchy/extensions/omarchy-menu.jsonc"
@@ -159,6 +164,41 @@ if [[ -d "$DOTFILES/config/systemd/user" ]]; then
       fi
     fi
   done
+fi
+
+echo "--> Linking font rendering, GTK, Qt, and UWSM configs..."
+if [[ -f "$DOTFILES/config/fontconfig/conf.d/99-macos-retina.conf" ]]; then
+  link_with_backup "$DOTFILES/config/fontconfig/conf.d/99-macos-retina.conf" "$TARGET_HOME/.config/fontconfig/conf.d/99-macos-retina.conf"
+  echo "    linked fontconfig/conf.d/99-macos-retina.conf"
+fi
+
+if [[ -f "$DOTFILES/config/uwsm/env.d/20-font-rendering" ]]; then
+  link_with_backup "$DOTFILES/config/uwsm/env.d/20-font-rendering" "$TARGET_HOME/.config/uwsm/env.d/20-font-rendering"
+  echo "    linked uwsm/env.d/20-font-rendering"
+fi
+
+for gtk_ver in gtk-3.0 gtk-4.0; do
+  if [[ -f "$DOTFILES/config/$gtk_ver/settings.ini" ]]; then
+    link_with_backup "$DOTFILES/config/$gtk_ver/settings.ini" "$TARGET_HOME/.config/$gtk_ver/settings.ini"
+    echo "    linked $gtk_ver/settings.ini"
+  fi
+done
+
+if [[ -f "$DOTFILES/config/qtengine/config.json" ]]; then
+  link_with_backup "$DOTFILES/config/qtengine/config.json" "$TARGET_HOME/.config/qtengine/config.json"
+  echo "    linked qtengine/config.json"
+fi
+
+if command -v fc-cache >/dev/null 2>&1; then
+  fc-cache -f >/dev/null 2>&1 || true
+fi
+
+if command -v gsettings >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  gsettings set org.gnome.desktop.interface font-name 'SF Pro Text 11' >/dev/null 2>&1 || true
+  gsettings set org.gnome.desktop.interface document-font-name 'SF Pro Text 11' >/dev/null 2>&1 || true
+  gsettings set org.gnome.desktop.interface monospace-font-name 'SF Mono 11' >/dev/null 2>&1 || true
+  gsettings set org.gnome.desktop.interface font-antialiasing 'grayscale' >/dev/null 2>&1 || true
+  gsettings set org.gnome.desktop.interface font-hinting 'none' >/dev/null 2>&1 || true
 fi
 
 echo "--> Linking terminal, prompt, git, and bash configs..."
