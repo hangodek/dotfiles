@@ -199,6 +199,7 @@ if command -v gsettings >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}"
   gsettings set org.gnome.desktop.interface monospace-font-name 'SF Mono 11' >/dev/null 2>&1 || true
   gsettings set org.gnome.desktop.interface font-antialiasing 'grayscale' >/dev/null 2>&1 || true
   gsettings set org.gnome.desktop.interface font-hinting 'none' >/dev/null 2>&1 || true
+  gsettings set org.gnome.desktop.interface text-scaling-factor 1.6364 >/dev/null 2>&1 || true
 fi
 
 echo "--> Linking terminal, prompt, git, and bash configs..."

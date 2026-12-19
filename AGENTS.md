@@ -60,7 +60,7 @@
 │   │   └── autostart.lua        # Personal startup apps
 │   ├── omarchy/
 │   │   ├── shell.json           # Omarchy 4.6 shell/bar/dock configuration
-│   │   ├── shell.toml           # Omarchy shell font base-size override (13)
+│   │   ├── shell.toml           # Omarchy shell font base-size override (20)
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
 │   │   ├── hooks/
@@ -98,7 +98,7 @@
 │   ├── qtengine/
 │   │   └── config.json          # Qt SF Pro Text UI font and monospace fixed font
 │   ├── foot/
-│   │   └── foot.ini             # monospace:size=10 (SF Mono + Nerd fallback), gamma-correct-blending=yes, 8-bit tweak
+│   │   └── foot.ini             # monospace:size=15 (SF Mono + Nerd fallback), gamma-correct-blending=yes, 8-bit tweak
 │   ├── bash/
 │   │   └── aliases.sh           # Shell aliases (agyd, oc, oca)
 │   ├── starship.toml            # Cross-shell prompt configuration
