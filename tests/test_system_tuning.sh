@@ -42,18 +42,24 @@ grep -qx 'ExecStart=' "$THERMALD_DROPIN"
 grep -qx 'ExecStart=/usr/bin/thermald --systemd --dbus-enable' "$THERMALD_DROPIN"
 grep -qx 'acpi_call' "$ACPI_LOAD"
 grep -qx '# platform_id_override = CFSV1-2' "$PANAFAN_CONF"
+grep -qx '\[platform\.CFSV1-2\.profile\.performance\]' "$PANAFAN_CONF"
 grep -qx '\[platform\.CFSV1-2\.profile\.balanced\]' "$PANAFAN_CONF"
 grep -qx '\[platform\.CFSV1-2\.profile\.power-saver\]' "$PANAFAN_CONF"
 grep -qx 'fan_profile = cool' "$PANAFAN_CONF"
-! grep -qx 'fan_profile = quiet' "$PANAFAN_CONF"
+grep -qx 'fan_profile = quiet' "$PANAFAN_CONF"
 python3 -B - "$PANAFAN_CONF" <<'PY'
 import configparser, sys
 cfg = configparser.ConfigParser(inline_comment_prefixes=("#",))
 cfg.read(sys.argv[1], encoding="utf-8")
-for prof in ("balanced", "power-saver"):
+expected = {
+    "performance": ("perf", "cool"),
+    "balanced": ("eco", "quiet"),
+    "power-saver": ("eco", "quiet"),
+}
+for prof, (pmode, fprof) in expected.items():
     sec = f"platform.CFSV1-2.profile.{prof}"
-    assert cfg.get(sec, "power_mode") == "eco", sec
-    assert cfg.get(sec, "fan_profile") == "cool", sec
+    assert cfg.get(sec, "power_mode") == pmode, sec
+    assert cfg.get(sec, "fan_profile") == fprof, sec
 PY
 grep -qx '%wheel ALL=(root) NOPASSWD: /usr/local/bin/han-power-ctl' "$SUDOERS_CTL"
 [[ "$(tail -c1 "$SUDOERS_CTL" | wc -l)" -eq 1 ]]
@@ -62,6 +68,7 @@ grep -q 'han-power-ctl' "$APPLY_SCRIPT"
 grep -q '99-han-power-ctl' "$APPLY_SCRIPT"
 grep -q 'visudo -cf' "$APPLY_SCRIPT"
 grep -q 'platform\\\.CFSV1-2\\\.profile\\\.balanced' "$APPLY_SCRIPT"
+grep -q 'platform\\\.CFSV1-2\\\.profile\\\.performance' "$APPLY_SCRIPT"
 grep -q 'multi-user\.target\.wants/han-power-profile-watcher\.service' "$APPLY_SCRIPT"
 grep -q 'graphical\.target\.wants/panafanpwrd-ppd\.service' "$APPLY_SCRIPT"
 grep -q 'systemctl restart panafanpwrd\.socket' "$APPLY_SCRIPT"

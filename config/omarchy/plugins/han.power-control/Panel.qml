@@ -102,6 +102,12 @@ Panel {
   property bool applyingTdp: false
   property bool _needsReconcile: false
   property double _lastSampleMs: 0
+  property string _lastObservedProfile: ""
+  property string _overrideProfile: ""
+  property string _suppressAutoReleaseProfile: ""
+  property string _ecFanProfile: ""
+  property string _preSleepProfile: ""
+  property bool _wakePendingCheck: false
 
   readonly property bool commandBusy: controlProc.running || _queueBusy
   readonly property bool isPreviewMode: previewFanMode !== "" || previewEcMode !== "" || previewFanPct >= 0
@@ -272,6 +278,64 @@ Panel {
     enqueueCmd(["sudo", "-n", ctlBin, "set-aux-fan", String(pct)], tag || "fan")
   }
 
+  function profileName(profile) {
+    switch (profile) {
+      case PowerProfile.PowerSaver: return "power-saver"
+      case PowerProfile.Performance: return "performance"
+      default: return "balanced"
+    }
+  }
+
+  function releaseOverrideToAuto(nextProfile, resolvedAutoMode) {
+    var autoMode = (resolvedAutoMode === "cool" || resolvedAutoMode === "quiet")
+      ? resolvedAutoMode
+      : Logic.autoFanModeForProfile(nextProfile, ecMode)
+    if (autoMode !== "cool" && autoMode !== "quiet") return
+    fanMode = autoMode
+    activePreset = ""
+    appliedCurvePct = -1
+    lastPeakTempC = -1
+    _overrideProfile = ""
+    saveState()
+  }
+
+  function handleExternalProfileChange(nextProfile) {
+    if (isPreviewMode) return
+    var next = String(nextProfile || "").trim().toLowerCase()
+    if (Logic.SYSTEM_PROFILES.indexOf(next) === -1) return
+
+    var prev = _lastObservedProfile
+    if (prev === "") {
+      _lastObservedProfile = next
+      if (systemProfile === "") systemProfile = next
+      if ((fanMode === "custom" || fanMode === "manual") && _overrideProfile === "") {
+        _overrideProfile = next
+      }
+      if (discoveryDone) postProfileReconcileTimer.restart()
+      return
+    }
+
+    var suppressed = _suppressAutoReleaseProfile
+    if (suppressed !== "" && next === suppressed) {
+      _lastObservedProfile = next
+      systemProfile = next
+      return
+    }
+
+    if (prev !== next) {
+      if (suppressed !== "") {
+        _suppressAutoReleaseProfile = ""
+        suppressReleaseTimer.stop()
+      }
+      if (savedStateLoaded && Logic.shouldReleaseFanOverride(fanMode, prev, next, suppressed)) {
+        releaseOverrideToAuto(next, "")
+      }
+      _lastObservedProfile = next
+      systemProfile = next
+      postProfileReconcileTimer.restart()
+    }
+  }
+
   function syncFanHardware() {
     if (!hasPanafan) return
     if (fanMode === "cool" || fanMode === "quiet") {
@@ -279,12 +343,17 @@ Panel {
       enqueueCmd(["panafanpwr", "fan-speed", "0"], "fan")
       enqueueAuxFanSpeed(0, "fan")
       enqueueCmd(["panafanpwr", "fan-profile", fanMode], "fan")
+      _ecFanProfile = fanMode
     } else if (fanMode === "manual") {
       var target = Logic.snapFanSpeed(manualFanPct)
       manualFanPct = target
       lastFanWriteMs = Date.now()
       enqueueCmd(["panafanpwr", "fan-speed", String(target)], "fan")
       enqueueAuxFanSpeed(target, "fan")
+      if (target === 0 && Logic.shouldEnsureQuietForZero(0, _ecFanProfile, true)) {
+        enqueueCmd(["panafanpwr", "fan-profile", "quiet"], "fan")
+        _ecFanProfile = "quiet"
+      }
     } else if (fanMode === "custom") {
       triggerFreshCurveApply()
     }
@@ -297,7 +366,14 @@ Panel {
     commandError = ""
     activePreset = key
     systemProfile = preset.systemProfile
-    if (hasPanafan) ecMode = preset.ecMode
+    _lastObservedProfile = preset.systemProfile
+    _overrideProfile = preset.systemProfile
+    _suppressAutoReleaseProfile = preset.systemProfile
+    suppressReleaseTimer.restart()
+    if (hasPanafan) {
+      ecMode = preset.ecMode
+      _ecFanProfile = preset.ecMode === "perf" ? "cool" : "quiet"
+    }
     fanMode = preset.fanMode
     var clamped = Logic.clampRaplLimits(preset.pl1W, preset.pl2W, hwBounds)
     pendingPl1W = clamped.pl1W
@@ -310,7 +386,14 @@ Panel {
     lastPeakTempC = -1
     saveState()
 
-    enqueueCmd(["omarchy-powerprofiles-set", powerSourceArg(), preset.systemProfile], "profile")
+    // Use busctl directly so temporary presets do not overwrite Omarchy's remembered ac/battery default.
+    enqueueCmd([
+      "busctl", "set-property",
+      "org.freedesktop.UPower.PowerProfiles",
+      "/org/freedesktop/UPower/PowerProfiles",
+      "org.freedesktop.UPower.PowerProfiles",
+      "ActiveProfile", "s", preset.systemProfile
+    ], "profile")
     if (hasPanafan) {
       enqueueCmd(["panafanpwr", "power-mode", preset.ecMode], "ec")
     }
@@ -323,9 +406,22 @@ Panel {
   function applySystemProfile(profile) {
     var p = String(profile || "").toLowerCase()
     if (Logic.SYSTEM_PROFILES.indexOf(p) === -1) return
+    var prevProfile = systemProfile !== "" ? systemProfile : _lastObservedProfile
+    var wasSameProfile = prevProfile === p
+    var wasOverride = fanMode === "custom" || fanMode === "manual"
     commandError = ""
     systemProfile = p
+    _lastObservedProfile = p
+    _suppressAutoReleaseProfile = ""
+    suppressReleaseTimer.stop()
     activePreset = ""
+    if (wasOverride) {
+      var autoMode = Logic.autoFanModeForProfile(p, ecMode)
+      if (autoMode !== "") fanMode = autoMode
+      appliedCurvePct = -1
+      lastPeakTempC = -1
+      _overrideProfile = ""
+    }
     var maxRapl = null
     if (p === "performance" && hasRootHelper) {
       maxRapl = Logic.clampRaplLimits(hwBounds.maxPl1W, hwBounds.maxPl2W, hwBounds)
@@ -339,8 +435,8 @@ Panel {
     if (maxRapl !== null) {
       enqueueCmd(["sudo", "-n", ctlBin, "set-tdp", String(maxRapl.pl1W * 1000000), String(maxRapl.pl2W * 1000000)], "tdp")
     }
-    if (hasPanafan && (fanMode === "custom" || fanMode === "manual")) {
-      postProfileReconcileTimer.restart()
+    if (wasSameProfile && wasOverride && hasPanafan) {
+      syncFanHardware()
     }
   }
 
@@ -349,6 +445,12 @@ Panel {
     if (!hasPanafan || Logic.EC_MODES.indexOf(m) === -1) return
     commandError = ""
     ecMode = m
+    _ecFanProfile = m === "perf" ? "cool" : "quiet"
+    if (fanMode === "cool" || fanMode === "quiet") {
+      fanMode = _ecFanProfile
+    } else if (fanMode === "custom" || fanMode === "manual") {
+      _overrideProfile = systemProfile !== "" ? systemProfile : _lastObservedProfile
+    }
     activePreset = ""
     saveState()
     enqueueCmd(["panafanpwr", "power-mode", m], "ec")
@@ -379,6 +481,8 @@ Panel {
     var switchedEc = false
     if (hasPanafan && ecMode === "eco") {
       ecMode = "perf"
+      _ecFanProfile = "cool"
+      if (fanMode === "cool" || fanMode === "quiet") fanMode = "cool"
       switchedEc = true
       enqueueCmd(["panafanpwr", "power-mode", "perf"], "ec")
     }
@@ -392,6 +496,11 @@ Panel {
     if (Logic.FAN_MODES.indexOf(m) === -1) return
     commandError = ""
     fanMode = m
+    if (m === "custom" || m === "manual") {
+      _overrideProfile = systemProfile !== "" ? systemProfile : _lastObservedProfile
+    } else {
+      _overrideProfile = ""
+    }
     if (activePreset && Logic.PRESETS[activePreset] && Logic.PRESETS[activePreset].fanMode !== m) {
       activePreset = ""
     }
@@ -404,12 +513,17 @@ Panel {
     commandError = ""
     fanMode = "manual"
     manualFanPct = target
+    _overrideProfile = systemProfile !== "" ? systemProfile : _lastObservedProfile
     activePreset = ""
     saveState()
     if (!hasPanafan) return
     lastFanWriteMs = Date.now()
     enqueueCmd(["panafanpwr", "fan-speed", String(target)], "fan")
     enqueueAuxFanSpeed(target, "fan")
+    if (target === 0 && Logic.shouldEnsureQuietForZero(0, _ecFanProfile, true)) {
+      enqueueCmd(["panafanpwr", "fan-profile", "quiet"], "fan")
+      _ecFanProfile = "quiet"
+    }
   }
 
   function updateCurvePoint(index, deltaTemp, deltaSpeed) {
@@ -444,20 +558,25 @@ Panel {
 
     var primaryDrifted = coolingCurPct >= 0 && Math.abs(coolingCurPct - res.speedPct) >= 2
     var auxDrifted = coolingAuxCurPath !== "" && coolingAuxPct >= 0 && Math.abs(coolingAuxPct - res.speedPct) >= 2
-    if (forceApply || res.changed || primaryDrifted || auxDrifted) {
+    var ensureQuiet = res.speedPct === 0 && Logic.shouldEnsureQuietForZero(res.speedPct, _ecFanProfile, forceApply)
+    if (forceApply || res.changed || primaryDrifted || auxDrifted || ensureQuiet) {
       appliedCurvePct = res.speedPct
       lastFanWriteMs = Date.now()
-      if (forceApply || res.changed || primaryDrifted) {
+      if (forceApply || res.changed || primaryDrifted || ensureQuiet) {
         enqueueCmd(["panafanpwr", "fan-speed", String(res.speedPct)], "reconcile")
       }
       if (forceApply || res.changed || auxDrifted) {
         enqueueAuxFanSpeed(res.speedPct, "reconcile")
       }
+      if (ensureQuiet) {
+        enqueueCmd(["panafanpwr", "fan-profile", "quiet"], "reconcile")
+        _ecFanProfile = "quiet"
+      }
     }
   }
 
   function reconcileFanDrift() {
-    if (!savedStateLoaded || !hasPanafan || commandBusy) return
+    if (!savedStateLoaded || !hasPanafan || commandBusy || _wakePendingCheck || resumeReconcileTimer.running) return
     if (Date.now() - lastFanWriteMs < 1500) return
     if (fanMode === "custom") {
       evaluateAndApplyCurve(false)
@@ -491,6 +610,10 @@ Panel {
 
   function handleWakeRecovery() {
     if (isPreviewMode) return
+    _preSleepProfile = systemProfile !== "" ? systemProfile : _lastObservedProfile
+    _wakePendingCheck = true
+    _suppressAutoReleaseProfile = ""
+    suppressReleaseTimer.stop()
     lastPeakTempC = -1
     appliedCurvePct = -1
     if (opened) close()
@@ -554,7 +677,15 @@ Panel {
   Component.onDestruction: {
     sampleTimer.stop()
     postProfileReconcileTimer.stop()
+    suppressReleaseTimer.stop()
     resumeReconcileTimer.stop()
+  }
+
+  Connections {
+    target: PowerProfiles
+    function onProfileChanged() {
+      root.handleExternalProfileChange(root.profileName(PowerProfiles.profile))
+    }
   }
 
   Connections {
@@ -575,32 +706,54 @@ Panel {
   }
 
   Timer {
+    id: suppressReleaseTimer
+    interval: 3000
+    repeat: false
+    onTriggered: root._suppressAutoReleaseProfile = ""
+  }
+
+  Timer {
     id: postProfileReconcileTimer
     interval: 350
     repeat: false
     onTriggered: {
       if (root.coolingCurPath !== "") coolingCurFile.reload()
       if (root.coolingAuxCurPath !== "") coolingAuxCurFile.reload()
-      if (root.fanMode === "custom") root.evaluateAndApplyCurve(true)
-      else root.reconcileFanDrift()
+      if (root.raplPl1Path !== "") raplPl1File.reload()
+      if (root.raplPl2Path !== "") raplPl2File.reload()
+      if (root.hasPanafan && !panafanStatusProc.running) panafanStatusProc.running = true
+      if (!root.hasPanafan && !powerListProc.running) powerListProc.running = true
+      if (root._suppressAutoReleaseProfile !== "") {
+        if (root.fanMode === "custom") root.evaluateAndApplyCurve(true)
+        else if (root.fanMode === "manual") root.syncFanHardware()
+      } else {
+        root.reconcileFanDrift()
+      }
     }
   }
 
-  // Runs after panafanpwrd-resume.service finishes resetting EC/TDP state on wake.
+  // Refresh live state after panafanpwrd-resume.service runs; panafanStatusProc completes wake recovery.
   Timer {
     id: resumeReconcileTimer
     interval: 750
     repeat: false
     onTriggered: {
-      if (root.isPreviewMode) return
-      if (root.hasPanafan && root.ecMode !== "") {
-        root.enqueueCmd(["panafanpwr", "power-mode", root.ecMode], "ec")
+      if (root.isPreviewMode) {
+        root._wakePendingCheck = false
+        root._preSleepProfile = ""
+        return
       }
-      if (root.hasRootHelper && root.hasSavedState) {
-        var clamped = Logic.clampRaplLimits(root.pendingPl1W, root.pendingPl2W, root.hwBounds)
-        root.enqueueCmd(["sudo", "-n", root.ctlBin, "set-tdp", String(clamped.pl1W * 1000000), String(clamped.pl2W * 1000000)], "tdp")
+      if (root.coolingCurPath !== "") coolingCurFile.reload()
+      if (root.coolingAuxCurPath !== "") coolingAuxCurFile.reload()
+      if (root.raplPl1Path !== "") raplPl1File.reload()
+      if (root.raplPl2Path !== "") raplPl2File.reload()
+      if (root.hasPanafan) {
+        if (!panafanStatusProc.running) panafanStatusProc.running = true
+      } else {
+        root._wakePendingCheck = false
+        root._preSleepProfile = ""
+        if (!powerListProc.running) powerListProc.running = true
       }
-      root.syncFanHardware()
     }
   }
 
@@ -634,6 +787,11 @@ Panel {
         root.pendingPl2W = clamped.pl2W
         root._tdpSyncedFromHw = true
         root.curvePoints = s.curvePoints
+        if (s.fanMode === "custom" || s.fanMode === "manual") {
+          root._overrideProfile = root.systemProfile !== "" ? root.systemProfile : root._lastObservedProfile
+        } else {
+          root._overrideProfile = ""
+        }
       }
       root.savedStateLoaded = true
       if (root.discoveryDone && root.fanMode === "custom" && root.appliedCurvePct < 0) root.triggerFreshCurveApply()
@@ -655,8 +813,8 @@ Panel {
       root.cpuTempC = isFinite(v) && v > 0 ? v : -1
       if (root._pendingCurveApply) {
         root._pendingCurveApply = false
-        if (root.fanMode === "custom") root.evaluateAndApplyCurve(true)
-      } else if (root.savedStateLoaded && root.fanMode === "custom" && !root.commandBusy) {
+        if (root.fanMode === "custom" && !root._wakePendingCheck && !resumeReconcileTimer.running) root.evaluateAndApplyCurve(true)
+      } else if (root.savedStateLoaded && root.fanMode === "custom" && !root.commandBusy && !root._wakePendingCheck && !resumeReconcileTimer.running) {
         root.evaluateAndApplyCurve(false)
       }
     }
@@ -853,23 +1011,67 @@ Panel {
       onStreamFinished: {
         if (root.commandBusy) return
         var parsed = Logic.parsePanafanStatus(text)
-        var prevProfile = root.systemProfile
+        var prevProfile = root.systemProfile !== "" ? root.systemProfile : root._lastObservedProfile
         if (parsed.mode !== "") root.ecMode = parsed.mode
-        if (parsed.systemProfile !== "") root.systemProfile = parsed.systemProfile
+        if (parsed.systemProfile !== "") {
+          if (root._suppressAutoReleaseProfile === "" || parsed.systemProfile === root._suppressAutoReleaseProfile) {
+            root.systemProfile = parsed.systemProfile
+          }
+          if (root._lastObservedProfile === "") {
+            root._lastObservedProfile = parsed.systemProfile
+          }
+          if ((root.fanMode === "custom" || root.fanMode === "manual") && root._overrideProfile === "") {
+            root._overrideProfile = parsed.systemProfile
+          }
+        }
         if (parsed.systemProfile !== "" && parsed.systemProfile !== prevProfile) {
           if (root.raplPl1Path !== "") raplPl1File.reload()
           if (root.raplPl2Path !== "") raplPl2File.reload()
         }
-        if (parsed.fan !== "" && !root.hasSavedState) {
-          if (parsed.fan === "auto:quiet") root.fanMode = "quiet"
-          else if (parsed.fan === "auto:cool" || parsed.fan === "auto") root.fanMode = "cool"
-          else if (parsed.fan.indexOf("override:") === 0) {
-            var ov = parseInt(parsed.fan.slice(9), 10)
-            if (isFinite(ov) && ov > 0) {
-              root.fanMode = "manual"
-              root.manualFanPct = Logic.snapFanSpeed(ov)
+
+        var resolved = Logic.resolvePanafanFanMode(parsed.fan, parsed.mode, parsed.systemProfile || root.systemProfile)
+        if (resolved.ecFanProfile !== "") {
+          root._ecFanProfile = resolved.ecFanProfile
+        }
+
+        if (root._wakePendingCheck) {
+          var preSleep = root._preSleepProfile
+          root._wakePendingCheck = false
+          root._preSleepProfile = ""
+          if (preSleep !== "" && parsed.systemProfile !== "" && parsed.systemProfile !== preSleep) {
+            root._lastObservedProfile = parsed.systemProfile
+            if (root.fanMode === "custom" || root.fanMode === "manual") {
+              root.releaseOverrideToAuto(parsed.systemProfile, resolved.mode)
+            } else if (resolved.mode === "cool" || resolved.mode === "quiet") {
+              root.fanMode = resolved.mode
             }
+            return
+          } else if (root.fanMode === "custom" || root.fanMode === "manual") {
+            if (parsed.systemProfile !== "") root._lastObservedProfile = parsed.systemProfile
+            root.syncFanHardware()
+            return
           }
+        }
+
+        if (root.fanMode === "cool" || root.fanMode === "quiet") {
+          if (resolved.mode === "cool" || resolved.mode === "quiet") {
+            root.fanMode = resolved.mode
+          } else if (!root.hasSavedState && resolved.mode === "manual") {
+            root.fanMode = "manual"
+            root.manualFanPct = resolved.manualPct
+          }
+        } else if (
+          (root.fanMode === "custom" || root.fanMode === "manual") &&
+          !root.commandBusy &&
+          root._suppressAutoReleaseProfile === "" &&
+          (resolved.mode === "cool" || resolved.mode === "quiet") &&
+          Logic.shouldReleaseFanOverride(root.fanMode, root._overrideProfile, parsed.systemProfile, root._suppressAutoReleaseProfile)
+        ) {
+          root._lastObservedProfile = parsed.systemProfile
+          root.releaseOverrideToAuto(parsed.systemProfile, resolved.mode)
+        }
+        if (parsed.systemProfile !== "" && (root._suppressAutoReleaseProfile === "" || parsed.systemProfile === root._suppressAutoReleaseProfile)) {
+          root._lastObservedProfile = parsed.systemProfile
         }
       }
     }
@@ -921,7 +1123,13 @@ Panel {
         root.applyingTdp = false
         if (root.raplPl1Path !== "") raplPl1File.reload()
         if (root.raplPl2Path !== "") raplPl2File.reload()
-      } else if (tag === "profile" || tag === "ec") {
+      } else if (tag === "profile") {
+        if (root.raplPl1Path !== "") raplPl1File.reload()
+        if (root.raplPl2Path !== "") raplPl2File.reload()
+        if (root.hasPanafan && root._suppressAutoReleaseProfile !== "" && (root.fanMode === "custom" || root.fanMode === "manual")) {
+          root._needsReconcile = true
+        }
+      } else if (tag === "ec") {
         if (root.hasPanafan && (root.fanMode === "custom" || root.fanMode === "manual")) {
           root._needsReconcile = true
         }

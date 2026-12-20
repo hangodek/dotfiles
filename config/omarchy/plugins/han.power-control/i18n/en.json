@@ -16,7 +16,7 @@
   "fan.mode.manual": "Manual",
   "fan.mode.custom": "Custom",
   "fan.auto": "Auto",
-  "fan.autoNote": "EC auto: no % sensor - use Custom for live %",
+  "fan.autoNote": "EC auto (follows profile): Cool spins low, Quiet stops when cold",
   "fan.speed": "Speed",
   "fan.curveTarget": "Target %1",
   "action.resetCurve": "Reset",

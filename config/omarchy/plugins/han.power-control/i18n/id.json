@@ -16,7 +16,7 @@
   "fan.mode.manual": "Manual",
   "fan.mode.custom": "Kurva",
   "fan.auto": "Auto",
-  "fan.autoNote": "Auto EC: tanpa sensor % - pakai Kurva untuk % live",
+  "fan.autoNote": "Auto EC (ikut profil): Dingin muter pelan, Tenang mati saat dingin",
   "fan.speed": "Kecepatan",
   "fan.curveTarget": "Target %1",
   "action.resetCurve": "Reset",

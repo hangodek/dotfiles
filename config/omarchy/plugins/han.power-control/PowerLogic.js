@@ -286,6 +286,54 @@ function serializeState(stateObj) {
   return JSON.stringify(clean, null, 2) + "\n"
 }
 
+function autoFanModeForProfile(systemProfile, ecMode) {
+  var p = String(systemProfile || "").trim().toLowerCase()
+  if (p === "performance") return "cool"
+  if (p === "balanced" || p === "power-saver") return "quiet"
+  var m = String(ecMode || "").trim().toLowerCase()
+  if (m === "perf") return "cool"
+  if (m === "eco") return "quiet"
+  return ""
+}
+
+function resolvePanafanFanMode(fanStr, ecMode, systemProfile) {
+  var f = sanitizeLabel(fanStr, 32).toLowerCase()
+  if (f === "auto:quiet") return { mode: "quiet", ecFanProfile: "quiet", manualPct: -1 }
+  if (f === "auto:cool") return { mode: "cool", ecFanProfile: "cool", manualPct: -1 }
+  if (f === "auto") {
+    var autoMode = autoFanModeForProfile(systemProfile, ecMode)
+    return { mode: autoMode, ecFanProfile: autoMode, manualPct: -1 }
+  }
+  if (f.indexOf("override:") === 0) {
+    var rawOv = f.slice(9).trim()
+    if (/^\d+$/.test(rawOv)) {
+      var ov = parseInt(rawOv, 10)
+      if (ov === 0) {
+        var fallback = autoFanModeForProfile(systemProfile, ecMode)
+        return { mode: fallback, ecFanProfile: fallback, manualPct: -1 }
+      }
+      return { mode: "manual", ecFanProfile: "", manualPct: snapFanSpeed(ov) }
+    }
+  }
+  return { mode: "", ecFanProfile: "", manualPct: -1 }
+}
+
+function shouldReleaseFanOverride(currentFanMode, prevProfile, nextProfile, suppressedProfile) {
+  var mode = String(currentFanMode || "").trim().toLowerCase()
+  var prev = String(prevProfile || "").trim().toLowerCase()
+  var next = String(nextProfile || "").trim().toLowerCase()
+  var suppressed = String(suppressedProfile || "").trim().toLowerCase()
+  if (mode !== "custom" && mode !== "manual") return false
+  if (SYSTEM_PROFILES.indexOf(next) === -1) return false
+  if (prev === "" || prev === next) return false
+  if (next === suppressed) return false
+  return true
+}
+
+function shouldEnsureQuietForZero(targetPct, ecFanProfile, forceApply) {
+  return snapFanSpeed(targetPct) === 0 && (forceApply === true || String(ecFanProfile || "").trim().toLowerCase() !== "quiet")
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     PRESETS: PRESETS,
@@ -307,6 +355,10 @@ if (typeof module !== "undefined" && module.exports) {
     normalizeCurvePoints: normalizeCurvePoints,
     evaluateFanCurve: evaluateFanCurve,
     parseSavedState: parseSavedState,
-    serializeState: serializeState
+    serializeState: serializeState,
+    autoFanModeForProfile: autoFanModeForProfile,
+    resolvePanafanFanMode: resolvePanafanFanMode,
+    shouldReleaseFanOverride: shouldReleaseFanOverride,
+    shouldEnsureQuietForZero: shouldEnsureQuietForZero
   }
 }

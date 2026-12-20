@@ -340,7 +340,10 @@ install_panasonic_fan_control() {
     install_aur_package panafanpwr
   fi
 
-  if [[ ! -f /etc/panafanpwrd.conf ]] || ! grep -Eq '^[[:space:]]*\[platform\.CFSV1-2\.profile\.balanced\]' /etc/panafanpwrd.conf; then
+  if [[ ! -f /etc/panafanpwrd.conf ]] \
+    || ! grep -Eq '^[[:space:]]*\[platform\.CFSV1-2\.profile\.balanced\]' /etc/panafanpwrd.conf \
+    || ! grep -Eq '^[[:space:]]*\[platform\.CFSV1-2\.profile\.performance\]' /etc/panafanpwrd.conf \
+    || awk '/^[[:space:]]*\[platform\.CFSV1-2\.profile\.(balanced|power-saver)\][[:space:]]*$/ { in_sec=1; next } /^[[:space:]]*\[/ { in_sec=0 } in_sec && /^[[:space:]]*fan_profile[[:space:]]*=[[:space:]]*cool([[:space:]]|$|#)/ { found=1 } END { exit !found }' /etc/panafanpwrd.conf; then
     install -Dm644 "$SCRIPT_DIR/etc/panafanpwrd.conf" /etc/panafanpwrd.conf
   fi
   local product_name=""

@@ -22,6 +22,10 @@ try {
   fs.rmSync(tmpCjs, { force: true });
 }
 assert.ok(cjsExports.PRESETS && cjsExports.evaluateFanCurve);
+assert.equal(typeof cjsExports.autoFanModeForProfile, "function");
+assert.equal(typeof cjsExports.resolvePanafanFanMode, "function");
+assert.equal(typeof cjsExports.shouldReleaseFanOverride, "function");
+assert.equal(typeof cjsExports.shouldEnsureQuietForZero, "function");
 
 // 1. Markup neutralization & label sanitization
 const malicious = '<img src="https://example.invalid/x">eth0\n\r\t\x00';
@@ -205,7 +209,73 @@ assert.equal(mismatchedPreset.valid, true);
 assert.equal(mismatchedPreset.activePreset, "");
 assert.equal(mismatchedPreset.fanMode, "cool");
 
-// 10. Translation key & PlainText coverage in Panel.qml
+// 10. Auto fan mode, panafan status resolution, override release, and quiet-for-zero helpers
+assert.equal(context.autoFanModeForProfile("performance", "eco"), "cool");
+assert.equal(context.autoFanModeForProfile("balanced", "perf"), "quiet");
+assert.equal(context.autoFanModeForProfile("power-saver", "perf"), "quiet");
+assert.equal(context.autoFanModeForProfile("", "perf"), "cool");
+assert.equal(context.autoFanModeForProfile("", "eco"), "quiet");
+assert.equal(context.autoFanModeForProfile("", ""), "");
+
+assert.deepEqual({ ...context.resolvePanafanFanMode("auto:quiet", "perf", "performance") }, {
+  mode: "quiet",
+  ecFanProfile: "quiet",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("auto:cool", "eco", "balanced") }, {
+  mode: "cool",
+  ecFanProfile: "cool",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("auto", "eco", "balanced") }, {
+  mode: "quiet",
+  ecFanProfile: "quiet",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("auto", "perf", "performance") }, {
+  mode: "cool",
+  ecFanProfile: "cool",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("override:0", "eco", "power-saver") }, {
+  mode: "quiet",
+  ecFanProfile: "quiet",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("override:55", "perf", "performance") }, {
+  mode: "manual",
+  ecFanProfile: "",
+  manualPct: 56
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("override:10abc", "perf", "performance") }, {
+  mode: "",
+  ecFanProfile: "",
+  manualPct: -1
+});
+assert.deepEqual({ ...context.resolvePanafanFanMode("unknown", "", "") }, {
+  mode: "",
+  ecFanProfile: "",
+  manualPct: -1
+});
+
+assert.equal(context.shouldReleaseFanOverride("custom", "performance", "power-saver", ""), true);
+assert.equal(context.shouldReleaseFanOverride("manual", "balanced", "performance", ""), true);
+assert.equal(context.shouldReleaseFanOverride("custom", "performance", "power-saver", "power-saver"), false);
+assert.equal(context.shouldReleaseFanOverride("custom", "performance", "performance", ""), false);
+assert.equal(context.shouldReleaseFanOverride("custom", "", "power-saver", ""), false);
+assert.equal(context.shouldReleaseFanOverride("cool", "performance", "power-saver", ""), false);
+assert.equal(context.shouldReleaseFanOverride("quiet", "performance", "balanced", ""), false);
+assert.equal(context.shouldReleaseFanOverride("custom", "performance", "bogus", ""), false);
+
+assert.equal(context.shouldEnsureQuietForZero(0, "cool", false), true);
+assert.equal(context.shouldEnsureQuietForZero(0, "", false), true);
+assert.equal(context.shouldEnsureQuietForZero(0, "quiet", false), false);
+assert.equal(context.shouldEnsureQuietForZero(0, "quiet", true), true);
+assert.equal(context.shouldEnsureQuietForZero(30, "cool", true), false);
+assert.equal(context.shouldEnsureQuietForZero(0.4, "cool", false), true);
+assert.equal(context.shouldEnsureQuietForZero(1, "cool", false), false);
+
+// 11. Translation key, PlainText, and Panel.qml contract checks
 const qml = fs.readFileSync(path.join(pluginDir, "Panel.qml"), "utf8");
 const en = JSON.parse(fs.readFileSync(path.join(pluginDir, "i18n/en.json"), "utf8"));
 const id = JSON.parse(fs.readFileSync(path.join(pluginDir, "i18n/id.json"), "utf8"));
@@ -226,5 +296,42 @@ for (const k of usedKeys) {
 }
 
 assert.equal(/\bText\s*\{/.test(qml.replace(/component\s+PlainText:\s*Text\s*\{\s*textFormat:\s*Text\.PlainText\s*\}/, "")), false);
+
+const resumeTimerMatch = qml.match(/Timer\s*\{\s*id:\s*resumeReconcileTimer[\s\S]*?\n  \}/);
+assert.ok(resumeTimerMatch, "missing resumeReconcileTimer block");
+assert.equal(resumeTimerMatch[0].includes('"power-mode"'), false, "resumeReconcileTimer must not replay power-mode");
+assert.equal(resumeTimerMatch[0].includes('"set-tdp"'), false, "resumeReconcileTimer must not replay set-tdp");
+
+assert.match(qml, /Connections\s*\{\s*target:\s*PowerProfiles\s+function\s+onProfileChanged\(\)/, "missing PowerProfiles listener");
+
+const applyPresetMatch = qml.match(/function\s+applyPreset\(name\)\s*\{[\s\S]*?\n  \}/);
+assert.ok(applyPresetMatch, "missing applyPreset function");
+assert.ok(applyPresetMatch[0].includes('"busctl"'), "applyPreset must use busctl");
+assert.ok(applyPresetMatch[0].includes('"set-property"'), "applyPreset must use set-property");
+assert.equal(applyPresetMatch[0].includes('"omarchy-powerprofiles-set"'), false, "applyPreset must not call omarchy-powerprofiles-set");
+
+const panafanStatusMatch = qml.match(/id:\s*panafanStatusProc[\s\S]*?\n  \}/);
+assert.ok(panafanStatusMatch, "missing panafanStatusProc block");
+assert.equal(/if\s*\([^)]*parsed\.fan[^)]*!root\.hasSavedState/.test(panafanStatusMatch[0]), false, "EC auto mode sync must not be blocked by !root.hasSavedState");
+
+assert.ok(qml.includes('"fan-profile", "quiet"'), "Panel.qml must send fan-profile quiet for zero targets");
+const syncFanMatch = qml.match(/function\s+syncFanHardware\(\)\s*\{[\s\S]*?\n  \}/);
+assert.ok(syncFanMatch, "missing syncFanHardware function");
+assert.ok(
+  syncFanMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-speed", "0"], "fan")') !== -1 &&
+  syncFanMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-profile", fanMode], "fan")') !== -1 &&
+  syncFanMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-speed", "0"], "fan")') <
+  syncFanMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-profile", fanMode], "fan")'),
+  "syncFanHardware must send fan-speed 0 before fan-profile"
+);
+const evalCurveMatch = qml.match(/function\s+evaluateAndApplyCurve\(forceApply\)\s*\{[\s\S]*?\n  \}/);
+assert.ok(evalCurveMatch, "missing evaluateAndApplyCurve function");
+assert.ok(
+  evalCurveMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-speed", String(res.speedPct)], "reconcile")') !== -1 &&
+  evalCurveMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-profile", "quiet"], "reconcile")') !== -1 &&
+  evalCurveMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-speed", String(res.speedPct)], "reconcile")') <
+  evalCurveMatch[0].indexOf('enqueueCmd(["panafanpwr", "fan-profile", "quiet"], "reconcile")'),
+  "evaluateAndApplyCurve must send fan-speed before fan-profile quiet"
+);
 
 console.log(`PASS test_logic.mjs (${usedKeys.size} i18n keys verified)`);
