@@ -18,6 +18,7 @@ assert.equal(cleanMarkup.includes("<"), false);
 assert.equal(cleanMarkup.includes(">"), false);
 assert.equal(cleanMarkup.includes("\n"), false);
 assert.equal(cleanMarkup.includes("\x00"), false);
+assert.equal(context.neutralizeMarkup("Simon & Garfunkel"), "Simon & Garfunkel");
 
 // 2. Rejects unsafe hrefs and unsafe artwork URLs while keeping HTTPS Spotify CDN & Chrome temp art.
 assert.equal(context.sanitizeHref("/playlist/37i9dQZF1DXcBWIGoYBM5M"), "/playlist/37i9dQZF1DXcBWIGoYBM5M");
@@ -76,6 +77,9 @@ const players = [
 ];
 const picked = context.selectSpotifyPlayer(players, { trackTitle: "Rather Be" });
 assert.equal(picked.dbusName, "org.mpris.MediaPlayer2.chromium.instance2840");
+const otherTab = [{ dbusName: "org.mpris.MediaPlayer2.chromium.instance1", isPlaying: true, trackTitle: "Some Video", identity: "Google Chrome" }];
+assert.equal(context.selectSpotifyPlayer(otherTab, { connected: true, trackTitle: "Rather Be" }), null);
+assert.equal(context.selectSpotifyPlayer(otherTab, { connected: false, trackTitle: "" }), otherTab[0]);
 
 assert.equal(
   context.isChromePlaybackStream({ isStream: true, isSink: true, ready: true, audio: { volume: 1 }, properties: { "application.name": "Google Chrome" } }),

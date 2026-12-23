@@ -12,6 +12,7 @@ import argparse
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -236,19 +238,24 @@ def is_unified_credential(raw_json: str) -> bool:
     return isinstance(data, dict) and data.get("unified") is True
 
 
-def valid_iso_time(value: Any) -> str:
+def parse_iso_dt(value: Any) -> datetime | None:
     raw = sanitize_text(value, 64)
     if not raw:
-        return ""
+        return None
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         if not (2000 <= parsed.year <= 2100):
-            return ""
-        return parsed.isoformat()
+            return None
+        return parsed
     except (ValueError, OverflowError, OSError):
-        return ""
+        return None
+
+
+def valid_iso_time(value: Any) -> str:
+    parsed = parse_iso_dt(value)
+    return parsed.isoformat() if parsed is not None else ""
 
 
 def clamp_pct(value: Any) -> int | None:
@@ -532,17 +539,134 @@ def merge_quota(stored: dict[str, Any] | None, cached: dict[str, Any] | None) ->
     return cached or stored
 
 
-def fetch_live_quota() -> dict[str, Any] | None:
+def parse_usage_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+    groups = (((payload.get("command") or {}).get("data") or {}).get("groups")) or []
+    valid_groups = [g for g in groups if isinstance(g, dict)]
+    if not valid_groups:
+        return None
+
+    gemini_groups = [
+        g for g in valid_groups
+        if "gemini" in f"{g.get('name') or ''} {g.get('displayName') or ''}".lower()
+    ]
+    group = gemini_groups[0] if gemini_groups else valid_groups[0]
+
+    five_h = None
+    five_reset = ""
+    weekly = None
+    weekly_reset = ""
+    for bucket in group.get("buckets") or []:
+        if not isinstance(bucket, dict) or bucket.get("disabled") is True:
+            continue
+        resets_at = valid_iso_time(bucket.get("reset_time") or bucket.get("resetTime"))
+        rem = bucket.get("remaining_fraction")
+        if rem is None:
+            rem = bucket.get("remainingFraction")
+        if rem is None:
+            if not resets_at:
+                continue
+            pct = 0
+        elif isinstance(rem, bool) or not isinstance(rem, (int, float)) or not math.isfinite(float(rem)):
+            continue
+        else:
+            pct = clamp_pct(float(rem) * 100.0)
+        if pct is None:
+            continue
+
+        window = str(bucket.get("window") or "").lower()
+        bucket_id = str(bucket.get("id") or bucket.get("bucketId") or "").lower()
+        bucket_name = f"{bucket.get('name') or ''} {bucket.get('displayName') or ''}".lower()
+        if (window == "5h" or "5h" in bucket_id or "five" in bucket_name) and five_h is None:
+            five_h = pct
+            five_reset = resets_at
+        elif (window == "weekly" or "weekly" in bucket_id or "week" in bucket_name) and weekly is None:
+            weekly = pct
+            weekly_reset = resets_at
+    if five_h is None and weekly is None:
+        return None
+    return {
+        "fetchedAtMs": now_ms(),
+        "fiveHourRemaining": five_h,
+        "fiveHourResetsAt": five_reset,
+        "weeklyRemaining": weekly,
+        "weeklyResetsAt": weekly_reset,
+    }
+
+
+def expire_passed_quota(
+    quota: dict[str, Any] | None,
+    now_dt: datetime | None = None,
+) -> dict[str, Any] | None:
+    if quota is None:
+        return None
+    now = now_dt or datetime.now(timezone.utc)
+    five_h = quota.get("fiveHourRemaining")
+    five_reset = quota.get("fiveHourResetsAt") or ""
+    weekly = quota.get("weeklyRemaining")
+    weekly_reset = quota.get("weeklyResetsAt") or ""
+
+    five_dt = parse_iso_dt(five_reset)
+    if five_dt is not None and five_dt <= now:
+        five_h = None
+        five_reset = ""
+
+    weekly_dt = parse_iso_dt(weekly_reset)
+    if weekly_dt is not None and weekly_dt <= now:
+        weekly = None
+        weekly_reset = ""
+
+    return {
+        "fetchedAtMs": quota.get("fetchedAtMs", 0),
+        "fiveHourRemaining": five_h,
+        "fiveHourResetsAt": five_reset,
+        "weeklyRemaining": weekly,
+        "weeklyResetsAt": weekly_reset,
+    }
+
+
+def fetch_live_quota(sign_in_json: str | None = None) -> dict[str, Any] | None:
     if not shutil.which("agy"):
         return None
     try:
-        proc = subprocess.run(
-            ["agy", "usage", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=25,
-            check=False,
-        )
+        if sign_in_json is None:
+            proc = subprocess.run(
+                ["agy", "usage", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=25,
+                check=False,
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="agy-acct-probe-") as tmp:
+                tmp_path = Path(tmp)
+                no_browser = tmp_path / "bin"
+                no_browser.mkdir(mode=0o700)
+                os.symlink("/usr/bin/true", no_browser / "xdg-open")
+                probe_home = tmp_path / "home"
+                token_dir = probe_home / ".gemini" / "antigravity-cli"
+                token_dir.mkdir(parents=True, mode=0o700)
+                os.chmod(token_dir, 0o700)
+                token_file = token_dir / "antigravity-oauth-token"
+                fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(sign_in_json)
+                env = {
+                    **os.environ,
+                    "PATH": str(no_browser) + os.pathsep + os.environ.get("PATH", os.defpath),
+                    "HOME": str(probe_home),
+                    "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+                }
+                proc = subprocess.run(
+                    ["agy", "-p", "/usage", "--output-format", "json", "--log-file", "/dev/null", "--no-server"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=25,
+                    check=False,
+                )
     except (OSError, subprocess.TimeoutExpired):
         return None
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -553,39 +677,7 @@ def fetch_live_quota() -> dict[str, Any] | None:
         return None
     if not isinstance(payload, dict):
         return None
-
-    groups = (((payload.get("command") or {}).get("data") or {}).get("groups")) or []
-    five_h = None
-    five_reset = ""
-    weekly = None
-    weekly_reset = ""
-    for group in groups:
-        if not isinstance(group, dict):
-            continue
-        for bucket in group.get("buckets") or []:
-            if not isinstance(bucket, dict):
-                continue
-            window = str(bucket.get("window") or "").lower()
-            rem = bucket.get("remaining_fraction")
-            if isinstance(rem, bool) or not isinstance(rem, (int, float)):
-                continue
-            pct = clamp_pct(float(rem) * 100.0)
-            resets_at = valid_iso_time(bucket.get("reset_time"))
-            if window == "5h" and five_h is None:
-                five_h = pct
-                five_reset = resets_at
-            elif window == "weekly" and weekly is None:
-                weekly = pct
-                weekly_reset = resets_at
-    if five_h is None and weekly is None:
-        return None
-    return {
-        "fetchedAtMs": now_ms(),
-        "fiveHourRemaining": five_h,
-        "fiveHourResetsAt": five_reset,
-        "weeklyRemaining": weekly,
-        "weeklyResetsAt": weekly_reset,
-    }
+    return parse_usage_payload(payload)
 
 
 def find_account(state: dict[str, Any], email: str) -> dict[str, Any] | None:
@@ -1476,7 +1568,7 @@ def build_status_response(
     rows = []
     for acct in state["accounts"]:
         email = acct["email"]
-        quota = merge_quota(acct.get("quota"), read_omarchy_cached_quota(email))
+        quota = expire_passed_quota(merge_quota(acct.get("quota"), read_omarchy_cached_quota(email)))
         rows.append({
             "email": email,
             "label": acct["label"],
@@ -1510,13 +1602,36 @@ def cmd_status(refresh: bool, with_sessions: bool = False) -> int:
         print(json.dumps(build_status_response(state, "", False, str(exc))))
         return 1
 
-    if refresh and active_email:
-        live = fetch_live_quota()
-        if live:
-            acct = find_account(state, active_email)
-            if acct is not None:
-                acct["quota"] = live
-        trigger_omarchy_usage_refresh()
+    if refresh:
+        probes: list[tuple[str, str | None]] = []
+        for acct in state["accounts"]:
+            email = acct["email"]
+            if active_email and email == active_email:
+                probes.append((email, None))
+                continue
+            try:
+                cred = read_vault_credential(email)
+            except KeyringError:
+                cred = None
+            if cred and cred.strip():
+                probes.append((email, cred))
+        if probes:
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                futures = {
+                    email: executor.submit(fetch_live_quota, sign_in_json)
+                    for email, sign_in_json in probes
+                }
+                for email, future in futures.items():
+                    try:
+                        live = future.result()
+                    except Exception:
+                        live = None
+                    if live:
+                        acct = find_account(state, email)
+                        if acct is not None:
+                            acct["quota"] = live
+        if active_email:
+            trigger_omarchy_usage_refresh()
 
     save_state(state)
     print(json.dumps(build_status_response(state, active_email, keyring_ok, with_sessions=with_sessions)))
@@ -1718,7 +1833,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_status = sub.add_parser("status", help="Show active and saved accounts as JSON")
-    p_status.add_argument("--refresh", action="store_true", help="Fetch live quota for active account")
+    p_status.add_argument("--refresh", action="store_true", help="Fetch live quota for all saved accounts")
     p_status.add_argument("--with-sessions", action="store_true", help="Count running interactive agy sessions")
 
     p_switch = sub.add_parser("switch", help="Switch active account by email or 'next'")

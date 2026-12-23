@@ -54,13 +54,13 @@
           "id": "omarchy.weather"
         },
         {
-          "id": "han.adzan",
           "audioStyle": "full",
           "autoDetectCity": false,
           "customCity": "Medan",
           "customCountry": "ID",
           "customLatitude": 3.58333,
           "customLongitude": 98.66667,
+          "id": "han.adzan",
           "showCountdown": false
         },
         {
@@ -73,6 +73,9 @@
         },
         {
           "id": "omarchy.workspaces"
+        },
+        {
+          "id": "io.github.mshareef-git.omavibes"
         }
       ],
       "right": [

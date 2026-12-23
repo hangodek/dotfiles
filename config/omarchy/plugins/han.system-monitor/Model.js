@@ -14,11 +14,8 @@ function clamp(value, minimum, maximum) {
 function neutralizeMarkup(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/[\u0000-\u001f\u007f]/g, "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
 }
 
 function sanitizeLabel(value, maxLen) {

@@ -86,25 +86,58 @@ function normalizePayload(rawText) {
   };
 }
 
-function minQuotaPct(account) {
+function isIsoExpired(isoStr, nowMs) {
+  if (!isoStr) return false;
+  var parsed = Date.parse(String(isoStr));
+  if (!isFinite(parsed)) return false;
+  var ref = (typeof nowMs === "number" && isFinite(nowMs) && nowMs > 0) ? nowMs : Date.now();
+  return parsed <= ref;
+}
+
+function isQuotaStale(fetchedAtMs, nowMs) {
+  var fetched = Number(fetchedAtMs);
+  if (!isFinite(fetched) || fetched <= 0) return false;
+  var ref = (typeof nowMs === "number" && isFinite(nowMs) && nowMs > 0) ? nowMs : Date.now();
+  return (ref - fetched) >= 3600000;
+}
+
+function formatQuotaAge(fetchedAtMs, nowMs, tFn, fmtNumFn) {
+  var fetched = Number(fetchedAtMs);
+  if (!isFinite(fetched) || fetched <= 0) return "";
+  var ref = (typeof nowMs === "number" && isFinite(nowMs) && nowMs > 0) ? nowMs : Date.now();
+  var diffMs = Math.max(0, ref - fetched);
+  if (diffMs < 60000) return tFn("panel.ageNow");
+  if (diffMs < 3600000) return tFn("panel.ageMinutes").arg(fmtNumFn(Math.floor(diffMs / 60000)));
+  if (diffMs < 86400000) return tFn("panel.ageHours").arg(fmtNumFn(Math.floor(diffMs / 3600000)));
+  return tFn("panel.ageDays").arg(fmtNumFn(Math.floor(diffMs / 86400000)));
+}
+
+function minQuotaPct(account, nowMs) {
   if (!account) return null;
   var values = [];
-  if (account.fiveHourRemaining !== null && account.fiveHourRemaining !== undefined)
+  if (account.fiveHourRemaining !== null && account.fiveHourRemaining !== undefined
+      && !isIsoExpired(account.fiveHourResetsAt, nowMs))
     values.push(account.fiveHourRemaining);
-  if (account.weeklyRemaining !== null && account.weeklyRemaining !== undefined)
+  if (account.weeklyRemaining !== null && account.weeklyRemaining !== undefined
+      && !isIsoExpired(account.weeklyResetsAt, nowMs))
     values.push(account.weeklyRemaining);
   if (values.length === 0) return null;
   return Math.min.apply(null, values);
 }
 
-function formatQuotaLine(account, tFn, fmtNumFn) {
+function formatQuotaLine(account, tFn, fmtNumFn, nowMs) {
   if (!account) return "";
   var parts = [];
-  if (account.fiveHourRemaining !== null && account.fiveHourRemaining !== undefined) {
+  if (account.fiveHourRemaining !== null && account.fiveHourRemaining !== undefined
+      && !isIsoExpired(account.fiveHourResetsAt, nowMs)) {
     parts.push(tFn("panel.quotaFiveHour").arg(fmtNumFn(account.fiveHourRemaining)));
   }
-  if (account.weeklyRemaining !== null && account.weeklyRemaining !== undefined) {
+  if (account.weeklyRemaining !== null && account.weeklyRemaining !== undefined
+      && !isIsoExpired(account.weeklyResetsAt, nowMs)) {
     parts.push(tFn("panel.quotaWeekly").arg(fmtNumFn(account.weeklyRemaining)));
+  }
+  if (parts.length === 0) {
+    return (Number(account.quotaFetchedAtMs) > 0) ? tFn("panel.quotaResetPending") : "";
   }
   return parts.join(tFn("panel.quotaSeparator"));
 }

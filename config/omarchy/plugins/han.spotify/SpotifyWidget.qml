@@ -464,9 +464,11 @@ BarWidget {
     if (method === "getQueue") root.queueLoading = true
 
     // Replace queued duplicate read/search calls with the newest one to prevent lag.
+    // Player buttons are relative actions, so every press must stay in the queue.
+    var isRelative = ["next", "previous", "playPause", "toggleShuffle", "cycleRepeat", "toggleLike"].indexOf(method) !== -1
     var nextQueue = []
     for (var i = 0; i < root.rpcQueue.length; i++) {
-      if (root.rpcQueue[i].method !== method) nextQueue.push(root.rpcQueue[i])
+      if (isRelative || root.rpcQueue[i].method !== method) nextQueue.push(root.rpcQueue[i])
     }
     nextQueue.push({ method: method, params: p })
     root.rpcQueue = nextQueue

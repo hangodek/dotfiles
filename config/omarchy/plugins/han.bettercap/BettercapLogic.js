@@ -590,7 +590,6 @@ function extractEventHints(events) {
 
 function neutralizeMarkup(value) {
   return cleanText(value, 160)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
 }

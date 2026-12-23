@@ -28,12 +28,11 @@ BarWidget {
   property string editingEmail: ""
   property string editingDraft: ""
   property string confirmRemoveEmail: ""
-  property string pendingStatusBanner: ""
-  property string queuedAction: ""
-  property var queuedArgs: []
+  property var helperQueue: []
   property bool loadedOnce: false
   property bool startupLoadStarted: false
   property double lastHelperExitMs: 0
+  property double nowMs: Date.now()
 
   readonly property bool showLabel: setting("showLabel", false) === true
   readonly property bool autoResumeSessions: setting("autoResumeSessions", true) === true
@@ -62,7 +61,7 @@ BarWidget {
 
   readonly property var lowestQuota: {
     if (previewLowQuota >= 0) return previewLowQuota
-    return Model.minQuotaPct(activeAccount)
+    return Model.minQuotaPct(activeAccount, root.nowMs)
   }
 
   readonly property bool isLowQuota: lowestQuota !== null && lowestQuota <= 15
@@ -102,6 +101,7 @@ BarWidget {
       editingDraft = ""
       confirmRemoveEmail = ""
       errorBanner = ""
+      nowMs = Date.now()
       popupOpen = true
       runStatus(false, true)
     }
@@ -113,7 +113,7 @@ BarWidget {
       head = root.displayTier !== ""
         ? strings.t("widget.tooltipActive").arg(root.displayLabel).arg(root.displayTier)
         : strings.t("widget.tooltipActiveNoTier").arg(root.displayLabel)
-      var q = Model.formatQuotaLine(root.activeAccount, strings.t, Commons.I18n.formatNumber)
+      var q = Model.formatQuotaLine(root.activeAccount, strings.t, Commons.I18n.formatNumber, root.nowMs)
       if (q !== "") head += " (" + q + ")"
     } else {
       head = strings.t("widget.tooltipSignedOut")
@@ -123,9 +123,12 @@ BarWidget {
 
   function runHelper(argv, bannerText, isRefresh) {
     if (helperProc.running) {
-      root.queuedAction = argv[0] || ""
-      root.queuedArgs = argv
-      root.pendingStatusBanner = bannerText || ""
+      // Explicit actions all wait their turn; only the newest status refresh is kept, after them.
+      var isStatus = argv[0] === "status"
+      var actions = root.helperQueue.filter(function(job) { return job.argv[0] !== "status" })
+      var statuses = root.helperQueue.filter(function(job) { return job.argv[0] === "status" })
+      var job = { argv: argv, banner: bannerText || "", isRefresh: !!isRefresh }
+      root.helperQueue = isStatus ? actions.concat([job]) : actions.concat([job], statuses)
       return
     }
     root.busy = true
@@ -170,6 +173,9 @@ BarWidget {
     confirmRemoveEmail = ""
     editingEmail = ""
     runHelper(argv, msg, false)
+    if (target === "next" ? root.accountList.length > 1 : target !== root.activeEmail) {
+      postSwitchRefreshTimer.restart()
+    }
   }
 
   function toggleSetting(settingKey, nextValue) {
@@ -223,6 +229,7 @@ BarWidget {
     root.runningSessionCount = data.runningSessionCount
     root.accountList = data.accounts
     root.loadedOnce = true
+    root.nowMs = Date.now()
 
     if (!data.keyringAvailable) {
       root.errorBanner = strings.t("panel.keyringUnavailable")
@@ -256,13 +263,10 @@ BarWidget {
       } else if (exitCode !== 0 && root.errorBanner === "") {
         root.errorBanner = strings.t("panel.keyringUnavailable")
       }
-      if (root.queuedArgs && root.queuedArgs.length > 0) {
-        var nextArgs = root.queuedArgs
-        var nextBanner = root.pendingStatusBanner
-        root.queuedAction = ""
-        root.queuedArgs = []
-        root.pendingStatusBanner = ""
-        root.runHelper(nextArgs, nextBanner, false)
+      if (root.helperQueue.length > 0) {
+        var next = root.helperQueue[0]
+        root.helperQueue = root.helperQueue.slice(1)
+        root.runHelper(next.argv, next.banner, next.isRefresh)
       }
     }
   }
@@ -276,6 +280,13 @@ BarWidget {
       if (elapsed >= 0 && elapsed < 1500) return
       root.runStatus(false, root.popupOpen)
     }
+  }
+
+  Timer {
+    id: postSwitchRefreshTimer
+    interval: 6000
+    repeat: false
+    onTriggered: root.runStatus(false, root.popupOpen)
   }
 
   ShellIpc {
@@ -380,7 +391,7 @@ BarWidget {
           tooltipText: Model.neutralizeMarkup(strings.t("panel.refreshTooltip"))
           foreground: Qt.darker(Commons.Color.popups.text, 1.25)
           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          enabled: !root.busy && root.activeEmail !== ""
+          enabled: !root.busy && root.accountList.length > 0
           onClicked: root.runStatus(true, true)
         }
 
@@ -467,9 +478,16 @@ BarWidget {
               required property var modelData
               readonly property bool isEditing: root.editingEmail === modelData.email
               readonly property bool isConfirmRemove: root.confirmRemoveEmail === modelData.email
-              readonly property var rowMinQuota: Model.minQuotaPct(modelData)
+              readonly property var rowMinQuota: Model.minQuotaPct(modelData, root.nowMs)
               readonly property bool rowLowQuota: rowMinQuota !== null && rowMinQuota <= 15
-              readonly property string quotaText: Model.formatQuotaLine(modelData, strings.t, Commons.I18n.formatNumber)
+              readonly property bool rowQuotaStale: Model.isQuotaStale(modelData.quotaFetchedAtMs, root.nowMs)
+              readonly property string quotaText: Model.formatQuotaLine(modelData, strings.t, Commons.I18n.formatNumber, root.nowMs)
+              readonly property string quotaAge: Model.formatQuotaAge(modelData.quotaFetchedAtMs, root.nowMs, strings.t, Commons.I18n.formatNumber)
+              readonly property string quotaDisplayText: {
+                if (quotaText === "") return ""
+                if (quotaAge === "" || quotaText === strings.t("panel.quotaResetPending")) return quotaText
+                return quotaText + strings.t("panel.quotaSeparator") + quotaAge
+              }
 
               width: accountsColumn.width
               implicitHeight: rowLayout.implicitHeight + Style.space(10)
@@ -555,9 +573,9 @@ BarWidget {
                     }
 
                     PlainText {
-                      visible: rowCard.quotaText !== ""
+                      visible: rowCard.quotaDisplayText !== ""
                       width: parent.width
-                      text: rowCard.quotaText
+                      text: rowCard.quotaDisplayText
                       color: rowCard.rowLowQuota ? Commons.Color.urgent : Qt.darker(Commons.Color.popups.text, 1.35)
                       font.pixelSize: Style.font.caption
                       elide: Text.ElideRight

@@ -97,6 +97,7 @@
   "msg.ecoOff": "Mode Eco OFF (throttle 10ms, probe kontinu)",
   "msg.timeout": "Permintaan timeout",
   "msg.emptyCmd": "Masukkan perintah terlebih dahulu",
+  "msg.arpNeedsTarget": "Isi target ARP dulu. Tanpa target, seluruh subnet kena.",
   "msg.invalidTarget": "Alamat IP tidak valid",
   "msg.filteredLogs": "Memfilter log untuk %1",
   "msg.probing": "Menjalankan probe multi-protokol (mDNS/SSDP/WSD/NBNS/PTR/HTTP/RTSP)…",

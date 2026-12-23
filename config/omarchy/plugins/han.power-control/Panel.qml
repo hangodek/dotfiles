@@ -68,6 +68,7 @@ Panel {
 
   // ---- Live hardware telemetry ----
   property real cpuTempC: -1
+  property real smoothedTempC: -1
   property int coolingCurState: -1
   property int coolingMaxState: 50
   property int coolingAuxState: -1
@@ -93,6 +94,10 @@ Panel {
   property int appliedCurvePct: -1
   property int evaluatedTargetPct: 0
   property double lastFanWriteMs: 0
+  property double _fanRunningSinceMs: 0
+  property double _coolingSampleMs: 0
+  property double _auxSampleMs: 0
+  property bool _presetRestorePending: false
   property string commandError: ""
   property var _cmdQueue: []
   property string _activeCmdTag: ""
@@ -265,6 +270,7 @@ Panel {
   function triggerFreshCurveApply() {
     appliedCurvePct = -1
     lastPeakTempC = -1
+    smoothedTempC = -1
     if (cpuTempPath !== "") {
       _pendingCurveApply = true
       cpuTempFile.reload()
@@ -276,6 +282,34 @@ Panel {
   function enqueueAuxFanSpeed(pct, tag) {
     if (!hasRootHelper || coolingAuxCurPath === "") return
     enqueueCmd(["sudo", "-n", ctlBin, "set-aux-fan", String(pct)], tag || "fan")
+  }
+
+  function setTdpNow(limits) {
+    pendingPl1W = limits.pl1W
+    pendingPl2W = limits.pl2W
+    livePl1W = limits.pl1W
+    livePl2W = limits.pl2W
+    enqueueCmd(["sudo", "-n", ctlBin, "set-tdp", String(limits.pl1W * 1000000), String(limits.pl2W * 1000000)], "tdp")
+  }
+
+  // After login or a shell restart, finish applying the remembered preset if the system profile
+  // still matches it; otherwise drop the label instead of showing a preset that is not in effect.
+  function reconcileRestoredPreset(profile) {
+    if (!_presetRestorePending || !savedStateLoaded || profile === "") return
+    _presetRestorePending = false
+    var preset = Logic.PRESETS[activePreset]
+    if (!preset) return
+    if (profile !== preset.systemProfile) {
+      activePreset = ""
+      saveState()
+      return
+    }
+    if (hasPanafan && ecMode !== preset.ecMode) {
+      ecMode = preset.ecMode
+      _ecFanProfile = preset.ecMode === "perf" ? "cool" : "quiet"
+      enqueueCmd(["panafanpwr", "power-mode", preset.ecMode], "ec")
+    }
+    if (hasRootHelper) setTdpNow(Logic.clampRaplLimits(preset.pl1W, preset.pl2W, hwBounds))
   }
 
   function profileName(profile) {
@@ -327,6 +361,10 @@ Panel {
         _suppressAutoReleaseProfile = ""
         suppressReleaseTimer.stop()
       }
+      // han-power-tuning applies the matching RAPL limits; mirror them so the sliders are not left dirty.
+      var limits = Logic.limitsForProfile(next, hwBounds)
+      pendingPl1W = limits.pl1W
+      pendingPl2W = limits.pl2W
       if (savedStateLoaded && Logic.shouldReleaseFanOverride(fanMode, prev, next, suppressed)) {
         releaseOverrideToAuto(next, "")
       }
@@ -422,19 +460,9 @@ Panel {
       lastPeakTempC = -1
       _overrideProfile = ""
     }
-    var maxRapl = null
-    if (p === "performance" && hasRootHelper) {
-      maxRapl = Logic.clampRaplLimits(hwBounds.maxPl1W, hwBounds.maxPl2W, hwBounds)
-      pendingPl1W = maxRapl.pl1W
-      pendingPl2W = maxRapl.pl2W
-      livePl1W = maxRapl.pl1W
-      livePl2W = maxRapl.pl2W
-    }
-    saveState()
     enqueueCmd(["omarchy-powerprofiles-set", powerSourceArg(), p], "profile")
-    if (maxRapl !== null) {
-      enqueueCmd(["sudo", "-n", ctlBin, "set-tdp", String(maxRapl.pl1W * 1000000), String(maxRapl.pl2W * 1000000)], "tdp")
-    }
+    if (hasRootHelper) setTdpNow(Logic.limitsForProfile(p, hwBounds))
+    saveState()
     if (wasSameProfile && wasOverride && hasPanafan) {
       syncFanHardware()
     }
@@ -551,13 +579,21 @@ Panel {
 
   function evaluateAndApplyCurve(forceApply) {
     if (fanMode !== "custom") return
-    var res = Logic.evaluateFanCurve(cpuTempC, curvePoints, forceApply ? -1 : appliedCurvePct, lastPeakTempC, hysteresisC)
+    var nowMs = Date.now()
+    var runningMs = _fanRunningSinceMs > 0 ? nowMs - _fanRunningSinceMs : 0
+    var tempC = smoothedTempC >= 0 ? smoothedTempC : cpuTempC
+    // No reading yet (startup): leave the fan alone instead of treating it as cold.
+    if (tempC < 0) return
+    var res = Logic.evaluateFanCurve(tempC, curvePoints, forceApply ? -1 : appliedCurvePct, lastPeakTempC, hysteresisC, runningMs)
     lastPeakTempC = res.nextPeakTempC
     evaluatedTargetPct = res.speedPct
     if (!hasPanafan) return
+    if (res.speedPct <= 0) _fanRunningSinceMs = 0
+    else if (_fanRunningSinceMs <= 0) _fanRunningSinceMs = nowMs
 
-    var primaryDrifted = coolingCurPct >= 0 && Math.abs(coolingCurPct - res.speedPct) >= 2
-    var auxDrifted = coolingAuxCurPath !== "" && coolingAuxPct >= 0 && Math.abs(coolingAuxPct - res.speedPct) >= 2
+    // Only a cooling state read after the last write has settled can prove drift.
+    var primaryDrifted = _coolingSampleMs - lastFanWriteMs >= 1500 && coolingCurPct >= 0 && Math.abs(coolingCurPct - res.speedPct) >= 2
+    var auxDrifted = _auxSampleMs - lastFanWriteMs >= 1500 && coolingAuxCurPath !== "" && coolingAuxPct >= 0 && Math.abs(coolingAuxPct - res.speedPct) >= 2
     var ensureQuiet = res.speedPct === 0 && Logic.shouldEnsureQuietForZero(res.speedPct, _ecFanProfile, forceApply)
     if (forceApply || res.changed || primaryDrifted || auxDrifted || ensureQuiet) {
       appliedCurvePct = res.speedPct
@@ -787,6 +823,7 @@ Panel {
         root.pendingPl2W = clamped.pl2W
         root._tdpSyncedFromHw = true
         root.curvePoints = s.curvePoints
+        root._presetRestorePending = s.activePreset !== ""
         if (s.fanMode === "custom" || s.fanMode === "manual") {
           root._overrideProfile = root.systemProfile !== "" ? root.systemProfile : root._lastObservedProfile
         } else {
@@ -811,6 +848,7 @@ Panel {
     onLoaded: {
       var v = Number(String(text()).trim()) / 1000
       root.cpuTempC = isFinite(v) && v > 0 ? v : -1
+      root.smoothedTempC = Logic.smoothTemperature(root.smoothedTempC, root.cpuTempC)
       if (root._pendingCurveApply) {
         root._pendingCurveApply = false
         if (root.fanMode === "custom" && !root._wakePendingCheck && !resumeReconcileTimer.running) root.evaluateAndApplyCurve(true)
@@ -818,7 +856,10 @@ Panel {
         root.evaluateAndApplyCurve(false)
       }
     }
-    onLoadFailed: root.cpuTempC = -1
+    onLoadFailed: {
+      root.cpuTempC = -1
+      root.smoothedTempC = -1
+    }
   }
 
   FileView {
@@ -829,6 +870,7 @@ Panel {
     onLoaded: {
       var n = parseInt(String(text()).trim(), 10)
       root.coolingCurState = isFinite(n) && n >= 0 ? n : -1
+      root._coolingSampleMs = Date.now()
       root.reconcileFanDrift()
     }
     onLoadFailed: root.coolingCurState = -1
@@ -853,6 +895,7 @@ Panel {
     onLoaded: {
       var n = parseInt(String(text()).trim(), 10)
       root.coolingAuxState = isFinite(n) && n >= 0 ? n : -1
+      root._auxSampleMs = Date.now()
       root.reconcileFanDrift()
     }
     onLoadFailed: root.coolingAuxState = -1
@@ -1024,6 +1067,7 @@ Panel {
             root._overrideProfile = parsed.systemProfile
           }
         }
+        root.reconcileRestoredPreset(parsed.systemProfile)
         if (parsed.systemProfile !== "" && parsed.systemProfile !== prevProfile) {
           if (root.raplPl1Path !== "") raplPl1File.reload()
           if (root.raplPl2Path !== "") raplPl2File.reload()

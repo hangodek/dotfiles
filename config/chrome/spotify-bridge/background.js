@@ -2,6 +2,7 @@ const NATIVE_HOST = "com.han.spotify_bridge";
 const SPOTIFY_URL = "https://open.spotify.com/*";
 
 let nativePort = null;
+let connectInFlight = null;
 let reconnectTimer = null;
 let activeSpotifyTabId = null;
 
@@ -136,10 +137,32 @@ async function handleNativeRequest(req) {
   }
 }
 
-async function ensureNativeConnection() {
-  if (nativePort) return;
+// Startup events call this concurrently; share one attempt so only one native host is spawned.
+function ensureNativeConnection() {
+  if (nativePort) return Promise.resolve();
+  if (!connectInFlight) {
+    connectInFlight = openNativeConnection().finally(() => {
+      connectInFlight = null;
+    });
+  }
+  return connectInFlight;
+}
+
+// Request an initial snapshot immediately (injecting content.js if tab was open pre-install).
+async function pushInitialSnapshot(tabId) {
+  try {
+    const snap = await sendTabRpc(tabId, "getState", { includeLibrary: true });
+    if (snap && snap.ok) {
+      postToNative({ type: "state", data: snap.result });
+    }
+  } catch (_err) {
+    // Content script may still be initializing; it will push when ready.
+  }
+}
+
+async function openNativeConnection() {
   const tab = await findSpotifyTab();
-  if (!tab) return;
+  if (!tab || nativePort) return;
 
   try {
     const port = chrome.runtime.connectNative(NATIVE_HOST);
@@ -151,21 +174,14 @@ async function ensureNativeConnection() {
     });
 
     port.onDisconnect.addListener(() => {
+      if (nativePort && nativePort !== port) return;
       nativePort = null;
       findSpotifyTab().then((t) => {
         if (t) scheduleReconnect(2000);
       });
     });
 
-    // Request an initial snapshot immediately (injecting content.js if tab was open pre-install).
-    try {
-      const snap = await sendTabRpc(tab.id, "getState", { includeLibrary: true });
-      if (snap && snap.ok) {
-        postToNative({ type: "state", data: snap.result });
-      }
-    } catch (_err) {
-      // Content script may still be initializing; it will push when ready.
-    }
+    void pushInitialSnapshot(tab.id);
   } catch (_err) {
     nativePort = null;
     scheduleReconnect(3000);

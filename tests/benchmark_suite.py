@@ -55,6 +55,7 @@ def main():
         ("local/bin/agyd", ".local/bin/agyd"),
         ("local/bin/oc", ".local/bin/oc"),
         ("local/bin/oca", ".local/bin/oca"),
+        ("local/bin/studio-mcp-lazy", ".local/bin/studio-mcp-lazy"),
     ]
 
     for src_rel, dst_rel in expected_links:
@@ -80,6 +81,15 @@ def main():
             print(f"{PASS} omarchy plugin validate {plugin_name}")
         else:
             print(f"{FAIL} omarchy plugin validate {plugin_name}:\n{p_res.stdout}{p_res.stderr}")
+            failures += 1
+
+        # Plugins are copied, so a repo edit has no effect until it is installed (and vice versa).
+        repo_dir = os.path.join(DOTFILES, "config/omarchy/plugins", plugin_name)
+        drift = subprocess.run(["diff", "-rq", "-x", "__pycache__", repo_dir, plugin_dir], capture_output=True, text=True)
+        if drift.returncode == 0:
+            print(f"{PASS} installed {plugin_name} matches repo")
+        else:
+            print(f"{FAIL} installed {plugin_name} differs from repo:\n{drift.stdout}{drift.stderr}")
             failures += 1
 
     agy_tests = os.path.join(DOTFILES, "config/omarchy/plugins/han.agy-accounts/tests")

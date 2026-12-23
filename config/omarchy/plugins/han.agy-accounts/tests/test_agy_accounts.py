@@ -239,7 +239,7 @@ class TestAgyAccounts(unittest.TestCase):
         (cache_dir / f"agy-limits-{digest}.json").write_text(json.dumps({
             "fetchedAtMs": 1797068976841,
             "limits": [
-                {"title": "Session", "percent": 0.23, "resetsAt": "2026-12-12T14:49:36+00:00"},
+                {"title": "Session", "percent": 0.23, "resetsAt": "2099-12-12T14:49:36+00:00"},
                 {"title": "Weekly", "percent": 1.2, "resetsAt": "1969-01-01T00:00:00Z"},
             ],
         }), encoding="utf-8")
@@ -884,6 +884,217 @@ class TestAgyAccounts(unittest.TestCase):
             third_cred,
         )
         self.assertTrue(agy_accounts.agy_unified_session_file().exists())
+
+    def test_parse_usage_payload_proto3_zero_invalid_and_gemini_preference(self) -> None:
+        payload = {
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Claude",
+                            "buckets": [
+                                {"window": "5h", "remaining_fraction": 0.99, "reset_time": "2027-01-01T00:00:00Z"},
+                                {"window": "weekly", "remaining_fraction": 0.88, "reset_time": "2027-01-07T00:00:00Z"},
+                            ],
+                        },
+                        {
+                            "displayName": "Gemini Pro",
+                            "buckets": [
+                                {"bucketId": "g-5h", "disabled": True, "remaining_fraction": 0.5, "reset_time": "2027-01-01T00:00:00Z"},
+                                {"bucketId": "g-5h-active", "resetTime": "2027-01-01T05:00:00Z"},
+                                {"window": "weekly", "remaining_fraction": True, "reset_time": "2027-01-07T00:00:00Z"},
+                                {"window": "weekly", "remaining_fraction": float("nan"), "reset_time": "2027-01-07T00:00:00Z"},
+                                {"name": "Weekly Pool", "remainingFraction": 0.42, "resetTime": "2027-01-07T00:00:00Z"},
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        parsed = agy_accounts.parse_usage_payload(payload)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["fiveHourRemaining"], 0)
+        self.assertEqual(parsed["fiveHourResetsAt"], "2027-01-01T05:00:00+00:00")
+        self.assertEqual(parsed["weeklyRemaining"], 42)
+        self.assertEqual(parsed["weeklyResetsAt"], "2027-01-07T00:00:00+00:00")
+        self.assertGreater(parsed["fetchedAtMs"], 0)
+
+        # Fallback to first group when no Gemini group exists; omit missing rem without valid reset_time.
+        fallback_payload = {
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Default",
+                            "buckets": [
+                                {"window": "5h", "reset_time": "not-a-date"},
+                                {"window": "weekly", "remaining_fraction": 0.75, "reset_time": "2027-01-08T00:00:00Z"},
+                            ],
+                        },
+                    ],
+                },
+            },
+        }
+        fb = agy_accounts.parse_usage_payload(fallback_payload)
+        self.assertIsNotNone(fb)
+        assert fb is not None
+        self.assertIsNone(fb["fiveHourRemaining"])
+        self.assertEqual(fb["weeklyRemaining"], 75)
+
+    def test_expire_passed_quota_and_build_status_response(self) -> None:
+        raw_quota = {
+            "fetchedAtMs": 1700000000000,
+            "fiveHourRemaining": 0,
+            "fiveHourResetsAt": "2025-01-01T00:00:00+00:00",
+            "weeklyRemaining": 65,
+            "weeklyResetsAt": "2099-01-01T00:00:00+00:00",
+        }
+        expired = agy_accounts.expire_passed_quota(raw_quota)
+        self.assertIsNotNone(expired)
+        assert expired is not None
+        self.assertIsNone(expired["fiveHourRemaining"])
+        self.assertEqual(expired["fiveHourResetsAt"], "")
+        self.assertEqual(expired["weeklyRemaining"], 65)
+        self.assertEqual(expired["fetchedAtMs"], 1700000000000)
+
+        state = {
+            "version": 1,
+            "accounts": [{
+                "email": "alice@example.com",
+                "label": "Alice",
+                "tier": "Pro",
+                "addedAtMs": 1,
+                "lastUsedAtMs": 1,
+                "quota": dict(raw_quota),
+            }],
+        }
+        resp = agy_accounts.build_status_response(state, "alice@example.com", True)
+        row = resp["accounts"][0]
+        self.assertIsNone(row["fiveHourRemaining"])
+        self.assertEqual(row["fiveHourResetsAt"], "")
+        self.assertEqual(row["weeklyRemaining"], 65)
+        self.assertEqual(row["quotaFetchedAtMs"], 1700000000000)
+        # Stored raw quota must not be mutated.
+        self.assertEqual(state["accounts"][0]["quota"]["fiveHourRemaining"], 0)
+
+    def test_status_refresh_probes_active_and_inactive_accounts(self) -> None:
+        cred_a = make_cred("alice@example.com", "PRO", "secret-active-tok")
+        cred_b = make_cred("bob@example.com", "ULTRA", "secret-bob-tok")
+        cred_c = make_cred("carol@example.com", "FREE", "secret-carol-tok")
+        self.keyring.store("active", {"service": "gemini", "username": "antigravity"}, cred_a)
+        self.keyring.store("b", {"service": "han.agy-accounts", "account": "bob@example.com"}, cred_b)
+        self.keyring.store("c", {"service": "han.agy-accounts", "account": "carol@example.com"}, cred_c)
+
+        prior_carol_quota = {
+            "fetchedAtMs": 1700000000000,
+            "fiveHourRemaining": 50,
+            "fiveHourResetsAt": "2099-01-01T00:00:00+00:00",
+            "weeklyRemaining": 80,
+            "weeklyResetsAt": "2099-01-08T00:00:00+00:00",
+        }
+        agy_accounts.save_state({
+            "version": 1,
+            "accounts": [
+                {"email": "alice@example.com", "label": "Alice", "tier": "Pro", "addedAtMs": 1, "lastUsedAtMs": 1, "quota": None},
+                {"email": "bob@example.com", "label": "Bob", "tier": "Ultra", "addedAtMs": 2, "lastUsedAtMs": 0, "quota": None},
+                {"email": "carol@example.com", "label": "Carol", "tier": "Free", "addedAtMs": 3, "lastUsedAtMs": 0, "quota": prior_carol_quota},
+            ],
+        })
+
+        seen_args: list[str | None] = []
+        seen_lock = threading.Lock()
+
+        def fake_fetch(sign_in_json: str | None = None):
+            with seen_lock:
+                seen_args.append(sign_in_json)
+            if sign_in_json is None:
+                return {
+                    "fetchedAtMs": 1800000000000,
+                    "fiveHourRemaining": 90,
+                    "fiveHourResetsAt": "2099-01-01T00:00:00+00:00",
+                    "weeklyRemaining": 95,
+                    "weeklyResetsAt": "2099-01-08T00:00:00+00:00",
+                }
+            if sign_in_json == cred_b:
+                return {
+                    "fetchedAtMs": 1800000000001,
+                    "fiveHourRemaining": 30,
+                    "fiveHourResetsAt": "2099-01-01T00:00:00+00:00",
+                    "weeklyRemaining": 60,
+                    "weeklyResetsAt": "2099-01-08T00:00:00+00:00",
+                }
+            return None
+
+        with mock.patch.object(agy_accounts, "fetch_live_quota", side_effect=fake_fetch):
+            code, out = self._run_cmd(["status", "--refresh"])
+
+        self.assertEqual(code, 0)
+        self.assertCountEqual(seen_args, [None, cred_b, cred_c])
+        by_email = {a["email"]: a for a in out["accounts"]}
+        self.assertEqual(by_email["alice@example.com"]["fiveHourRemaining"], 90)
+        self.assertEqual(by_email["bob@example.com"]["fiveHourRemaining"], 30)
+        # Carol's probe failed (None), so prior quota is preserved.
+        self.assertEqual(by_email["carol@example.com"]["fiveHourRemaining"], 50)
+        self.assertEqual(by_email["carol@example.com"]["weeklyRemaining"], 80)
+
+        # Tokens must never leak to stdout or accounts.json.
+        out_text = json.dumps(out)
+        state_text = agy_accounts.state_file().read_text(encoding="utf-8")
+        for secret in ("secret-active-tok", "secret-bob-tok", "secret-carol-tok"):
+            self.assertNotIn(secret, out_text)
+            self.assertNotIn(secret, state_text)
+
+    def test_fetch_live_quota_with_sign_in_json_uses_isolated_probe_home(self) -> None:
+        cred = make_cred("bob@example.com", "PRO", "probe-secret")
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            captured["stdin"] = kwargs.get("stdin")
+            captured["env"] = kwargs.get("env") or {}
+            probe_home = Path(captured["env"]["HOME"])
+            token_path = probe_home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+            captured["token_exists"] = token_path.is_file()
+            captured["token_mode"] = token_path.stat().st_mode & 0o777
+            captured["dir_mode"] = token_path.parent.stat().st_mode & 0o777
+            captured["token_content"] = token_path.read_text(encoding="utf-8")
+            first_path_dir = Path(captured["env"]["PATH"].split(os.pathsep, 1)[0])
+            captured["xdg_open_target"] = os.readlink(first_path_dir / "xdg-open")
+            stdout = json.dumps({
+                "command": {
+                    "data": {
+                        "groups": [{
+                            "name": "Gemini",
+                            "buckets": [
+                                {"window": "5h", "remaining_fraction": 0.4, "reset_time": "2099-01-01T00:00:00Z"},
+                            ],
+                        }],
+                    },
+                },
+            })
+            return mock.Mock(returncode=0, stdout=stdout)
+
+        with mock.patch("shutil.which", return_value="/usr/bin/agy"), \
+             mock.patch("subprocess.run", side_effect=fake_run):
+            result = agy_accounts.fetch_live_quota(sign_in_json=cred)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result["fiveHourRemaining"], 40)
+        self.assertEqual(
+            captured["cmd"],
+            ["agy", "-p", "/usage", "--output-format", "json", "--log-file", "/dev/null", "--no-server"],
+        )
+        self.assertEqual(captured["stdin"], subprocess.DEVNULL)
+        self.assertEqual(captured["env"]["DBUS_SESSION_BUS_ADDRESS"], "disabled:")
+        self.assertTrue(captured["token_exists"])
+        self.assertEqual(captured["token_mode"], 0o600)
+        self.assertEqual(captured["dir_mode"], 0o700)
+        self.assertEqual(captured["token_content"], cred)
+        self.assertEqual(captured["xdg_open_target"], "/usr/bin/true")
+        # Temporary probe HOME must be cleaned up.
+        self.assertFalse(Path(captured["env"]["HOME"]).exists())
 
 
 if __name__ == "__main__":

@@ -408,7 +408,7 @@ systemctl enable han-power-profile-watcher.service
 systemctl restart han-power-profile-watcher.service
 /usr/local/bin/han-power-tuning || true
 
-# BORE handles burst responsiveness in-kernel; ananicy-cpp adds spawn overhead and throttles daemons to SCHED_IDLE.
+# The kernel scheduler already handles burst responsiveness; ananicy-cpp adds spawn overhead and throttles daemons to SCHED_IDLE.
 if systemctl is-enabled --quiet ananicy-cpp.service 2>/dev/null || systemctl is-active --quiet ananicy-cpp.service 2>/dev/null; then
   systemctl disable --now ananicy-cpp.service
 fi
@@ -456,5 +456,5 @@ fi
 
 echo "System tuning applied."
 if [[ "$(uname -r)" != *cachyos* ]] || [[ "$(uname -r)" == *bore* ]] || (( needs_limine_update == 1 )); then
-  echo "Reboot required to boot into linux-cachyos (AutoFDO + Propeller + LTO) and activate updated boot/GPU/CPU parameters."
+  echo "Reboot required to boot into linux-cachyos (AutoFDO + ThinLTO) and activate updated boot/GPU/CPU parameters."
 fi

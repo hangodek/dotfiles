@@ -97,6 +97,7 @@
   "msg.ecoOff": "Eco mode OFF (throttle 10ms, continuous probing)",
   "msg.timeout": "Request timed out",
   "msg.emptyCmd": "Enter a command first",
+  "msg.arpNeedsTarget": "Set an ARP target first. Without one, the whole subnet is spoofed.",
   "msg.invalidTarget": "Invalid IP address",
   "msg.filteredLogs": "Filtering logs for %1",
   "msg.probing": "Running multi-protocol probe (mDNS/SSDP/WSD/NBNS/PTR/HTTP/RTSP)…",

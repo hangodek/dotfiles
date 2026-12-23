@@ -20,6 +20,19 @@ var DEFAULT_CURVE = [
   { temp: 75, speed: 100 }
 ]
 
+// Once spinning, the fan only stops this far below the curve's off point, and only after a minimum
+// run time, so load hovering around the off point cannot cycle it on and off.
+var FAN_STOP_MARGIN_C = 5
+var FAN_MIN_RUN_MS = 60000
+var TEMP_SMOOTHING = 0.3
+var TEMP_SMOOTHING_BYPASS_C = 70
+
+// RAPL limits for a plain system profile (no preset). Keep in sync with system/usr/local/bin/han-power-tuning.
+var PROFILE_LIMITS = {
+  "power-saver": { pl1W: 10, pl2W: 35 },
+  "balanced": { pl1W: 15, pl2W: 35 }
+}
+
 var DEFAULT_BOUNDS = {
   minPl1W: 7,
   maxPl1W: 28,
@@ -39,11 +52,8 @@ function clamp(value, minimum, maximum) {
 function neutralizeMarkup(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/[\u0000-\u001f\u007f]/g, "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
 }
 
 function sanitizeLabel(value, maxLen) {
@@ -155,6 +165,25 @@ function clampRaplLimits(pl1W, pl2W, bounds) {
   return { pl1W: c1, pl2W: c2 }
 }
 
+// Performance (and anything unknown) gets the hardware maximum.
+function limitsForProfile(profile, bounds) {
+  var b = bounds || DEFAULT_BOUNDS
+  var limits = PROFILE_LIMITS[String(profile || "").trim().toLowerCase()]
+  return limits
+    ? clampRaplLimits(limits.pl1W, limits.pl2W, b)
+    : clampRaplLimits(finiteNumber(b.maxPl1W, DEFAULT_BOUNDS.maxPl1W), finiteNumber(b.maxPl2W, DEFAULT_BOUNDS.maxPl2W), b)
+}
+
+// Short coretemp spikes are averaged out. Rising into the hot range is followed immediately;
+// cooling back down is always smoothed so bursty load does not make the fan surge.
+function smoothTemperature(previousC, rawC) {
+  var raw = finiteNumber(rawC, -1)
+  var prev = finiteNumber(previousC, -1)
+  if (raw < 0) return -1
+  if (prev < 0 || (raw >= TEMP_SMOOTHING_BYPASS_C && raw > prev)) return raw
+  return prev + TEMP_SMOOTHING * (raw - prev)
+}
+
 // Hardware TFN1._FIF uses 2% steps across cooling_device max_state=50.
 function snapFanSpeed(pct) {
   var n = finiteNumber(pct, 0)
@@ -178,10 +207,12 @@ function normalizeCurvePoints(points) {
   return out
 }
 
-function evaluateFanCurve(tempC, points, currentPct, lastPeakTempC, hysteresisC) {
+// runningMs: how long the fan has been spinning; omit it to skip the minimum run time.
+function evaluateFanCurve(tempC, points, currentPct, lastPeakTempC, hysteresisC, runningMs) {
   var pts = normalizeCurvePoints(points)
   var hyst = clamp(Math.round(finiteNumber(hysteresisC, 3)), 1, 8)
-  var t = finiteNumber(tempC, -1)
+  // Whole degrees, so a fractional smoothed value cannot land between the 0% and spin-up points.
+  var t = Math.round(finiteNumber(tempC, -1))
   var curValid = currentPct !== undefined && currentPct !== null && isFinite(Number(currentPct)) && Number(currentPct) >= 0
   var cur = curValid ? snapFanSpeed(currentPct) : -1
   var prevPeak = finiteNumber(lastPeakTempC, -1)
@@ -215,6 +246,21 @@ function evaluateFanCurve(tempC, points, currentPct, lastPeakTempC, hysteresisC)
   if (!curValid) {
     return { speedPct: rawTarget, nextPeakTempC: t, changed: true }
   }
+  if (cur > 0 && rawTarget === 0) {
+    var offTemp = pts[0].temp
+    var floorPct = 0
+    for (var z = 0; z < pts.length; z++) {
+      if (pts[z].speed > 0) {
+        floorPct = pts[z].speed
+        break
+      }
+      offTemp = pts[z].temp
+    }
+    if (t <= offTemp - FAN_STOP_MARGIN_C && finiteNumber(runningMs, FAN_MIN_RUN_MS) >= FAN_MIN_RUN_MS) {
+      return { speedPct: 0, nextPeakTempC: t, changed: true }
+    }
+    rawTarget = Math.min(cur, floorPct)
+  }
   if (rawTarget > cur) {
     return { speedPct: rawTarget, nextPeakTempC: t, changed: true }
   }
@@ -223,9 +269,7 @@ function evaluateFanCurve(tempC, points, currentPct, lastPeakTempC, hysteresisC)
   }
 
   var peak = prevPeak >= 0 ? prevPeak : t
-  var dropByPeak = t <= (peak - hyst)
-  var dropToZero = rawTarget === 0 && t <= (pts[0].temp - hyst)
-  if (dropByPeak || dropToZero) {
+  if (t <= peak - hyst) {
     return { speedPct: rawTarget, nextPeakTempC: t, changed: true }
   }
   return { speedPct: cur, nextPeakTempC: Math.max(peak, t), changed: false }
@@ -343,6 +387,9 @@ if (typeof module !== "undefined" && module.exports) {
     FAN_MODES: FAN_MODES,
     DEFAULT_CURVE: DEFAULT_CURVE,
     DEFAULT_BOUNDS: DEFAULT_BOUNDS,
+    PROFILE_LIMITS: PROFILE_LIMITS,
+    limitsForProfile: limitsForProfile,
+    smoothTemperature: smoothTemperature,
     finiteNumber: finiteNumber,
     clamp: clamp,
     neutralizeMarkup: neutralizeMarkup,

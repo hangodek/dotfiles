@@ -263,6 +263,15 @@ printf '45000000\n' > "$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constrain
 HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "performance" "$TMP_ROOT/iw_rapl.log"
 assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "22000000" "steady performance keeps custom pl1"
 
+# Leaving performance drops the preset limits, including on battery.
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "power-saver" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "10000000" "power-saver pl1"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw")" "35000000" "power-saver pl2"
+printf '0\n' > "$SYS_RAPL_TUNE/class/power_supply/AC/online"
+HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "performance" "$TMP_ROOT/iw_rapl.log"
+assert_eq "$(<"$SYS_RAPL_TUNE/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw")" "28000000" "battery performance pl1"
+printf '1\n' > "$SYS_RAPL_TUNE/class/power_supply/AC/online"
+
 # Fresh han-power-ctl stamp protects Studio preset across balanced -> performance transition.
 HAN_RUN_DIR="$RUN_RAPL_TUNE" run_tuner "$SYS_RAPL_TUNE" "balanced" "$TMP_ROOT/iw_rapl.log"
 HAN_SYSFS_ROOT="$SYS_RAPL_TUNE" HAN_RUN_DIR="$RUN_RAPL_TUNE" "$CTL" set-tdp 22000000 45000000

@@ -12,9 +12,8 @@ function neutralizeMarkup(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/[\r\n\t]+/g, " ")
     .replace(/[\u0000-\u001F\u007F]/g, "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
+    .replace(/</g, "\u2039")
+    .replace(/>/g, "\u203a")
 }
 
 function sanitizeHref(value) {
@@ -100,6 +99,9 @@ function selectSpotifyPlayer(players, bridgeState) {
       }
     }
   }
+
+  // The bridge knows what Spotify is playing, so an unmatched Chrome player is another tab (e.g. YouTube).
+  if (bridgeState && bridgeState.connected === true) return null
 
   for (var k = 0; k < chromeCandidates.length; k++) {
     if (chromeCandidates[k].isPlaying) return chromeCandidates[k]

@@ -35,7 +35,8 @@ assert.equal(clean.includes(">"), false);
 assert.equal(clean.includes("\n"), false);
 assert.equal(clean.includes("\r"), false);
 assert.equal(clean.includes("\x00"), false);
-assert.ok(clean.includes("&lt;img"));
+assert.ok(clean.includes("\u2039img"));
+assert.equal(context.neutralizeMarkup("A & B"), "A & B");
 
 const sanitized = context.sanitizeLabel("  <script>\npanafan\tpwr  ", 14);
 assert.equal(sanitized.includes("\n"), false);
@@ -172,13 +173,51 @@ assert.equal(evDrop.changed, true);
 assert.equal(evDrop.speedPct, 52);
 assert.equal(evDrop.nextPeakTempC, 65);
 
-const evZeroHold = context.evaluateFanCurve(54, curve, 30, 56, 3);
-assert.equal(evZeroHold.changed, false);
-assert.equal(evZeroHold.speedPct, 30);
+// A running fan holds the spin floor until it is 5C below the off point and has run for a minute.
+for (const temp of [55, 53, 51]) {
+  const hold = context.evaluateFanCurve(temp, curve, 30, 58, 3, 600000);
+  assert.equal(hold.changed, false);
+  assert.equal(hold.speedPct, 30);
+}
+assert.equal(context.evaluateFanCurve(50, curve, 30, 58, 3, 59000).speedPct, 30);
+assert.equal(context.evaluateFanCurve(50, curve, 30, 58, 3, 60000).speedPct, 0);
+assert.equal(context.evaluateFanCurve(50, curve, 60, 68, 3, 1000).speedPct, 30);
+// Fractional smoothed temperatures never land between off and the spin-up speed.
+assert.equal(context.evaluateFanCurve(55.4, curve, 0, 50, 3).speedPct, 0);
+assert.equal(context.evaluateFanCurve(55.6, curve, 0, 50, 3).speedPct, 30);
 
-const evZeroDrop = context.evaluateFanCurve(53, curve, 30, 56, 3);
-assert.equal(evZeroDrop.changed, true);
-assert.equal(evZeroDrop.speedPct, 0);
+assert.equal(context.smoothTemperature(-1, 57), 57);
+assert.equal(context.smoothTemperature(50, 60), 53);
+assert.equal(context.smoothTemperature(50, 72), 72);
+assert.ok(Math.abs(context.smoothTemperature(90, 70) - 84) < 1e-9);
+assert.equal(context.smoothTemperature(50, -1), -1);
+
+// Load hovering around 55-59C must not cycle the fan, and it must still stop after cooling down.
+{
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let pct = -1, peak = -1, temp = -1, since = 0, stops = 0;
+  const step = (raw, now) => {
+    temp = context.smoothTemperature(temp, raw);
+    const r = context.evaluateFanCurve(temp, curve, pct, peak, 3, since ? now - since : 0);
+    if (pct > 0 && r.speedPct === 0) stops++;
+    pct = r.speedPct;
+    peak = r.nextPeakTempC;
+    since = pct > 0 ? since || now : 0;
+  };
+  let now = 1;
+  for (let i = 0; i < 720; i++, now += 2500) step(55 + Math.floor(rnd() * 5), now);
+  assert.equal(stops, 0);
+  assert.equal(pct > 0, true);
+  for (let i = 0; i < 40; i++, now += 2500) step(45, now);
+  assert.equal(stops, 1);
+  assert.equal(pct, 0);
+}
+
+// Plain profiles get their own RAPL limits so preset limits cannot stick.
+assert.deepEqual({ ...context.limitsForProfile("power-saver") }, { pl1W: 10, pl2W: 35 });
+assert.deepEqual({ ...context.limitsForProfile("balanced") }, { pl1W: 15, pl2W: 35 });
+assert.deepEqual({ ...context.limitsForProfile("performance") }, { pl1W: 28, pl2W: 60 });
 
 // 9. State serialization roundtrip & safety
 const serialized = context.serializeState({

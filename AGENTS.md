@@ -20,9 +20,11 @@
 3. **EDIT REPOSITORY SOURCES, NOT SYMLINKS OR BACKUPS**:
    - Always edit files inside `~/dotfiles/` (e.g. `~/dotfiles/config/hypr/input.lua`), NOT `~/.config/...` directly and NEVER `.bak.*` files.
    - User configs in `~/.config/` and `~/.local/bin/` are symlinks managed by `bootstrap.sh`.
+   - **Exception**: Omarchy plugins are COPIED to `~/.config/omarchy/plugins/`. After editing one in the repo, install it there and restart the shell; `tests/benchmark_suite.py` fails when the two differ.
 
 4. **KEEP SYSTEM PACKAGES CLEAN**:
-   - **DO NOT** modify `/usr/share/omarchy/` or replace Omarchy 4.6's stock `linux-omarchy` kernel / PipeWire / `power-profiles-daemon`.
+   - **DO NOT** modify `/usr/share/omarchy/` or replace Omarchy 4.6's stock PipeWire / `power-profiles-daemon`.
+   - `linux-cachyos` is the default boot kernel (installed by `system/apply-system-tuning.sh`); keep `linux-omarchy` installed as the Limine fallback.
    - Keep all customizations cleanly inside `~/dotfiles/` (`~/.config/` and `~/.local/bin/`).
 
 5. **VERIFY & RELOAD LIVE**:
@@ -64,6 +66,8 @@
 │   │   ├── extensions/
 │   │   │   └── omarchy-menu.jsonc # Custom menu items (Turbo Downloader)
 │   │   ├── hooks/
+│   │   │   ├── pre-refresh-pacman.d/
+│   │   │   │   └── 10-cachyos-repos # Keeps CachyOS repos when switching Omarchy channels
 │   │   │   └── post-update.d/
 │   │   │       └── han-apps-update # Keeps TuxBlox, GE-Proton, Flatpak, and Lutris shebang updated on `omarchy update`
 │   │   └── plugins/
@@ -99,6 +103,8 @@
 │   │   └── config.json          # Qt SF Pro Text UI font and monospace fixed font
 │   ├── foot/
 │   │   └── foot.ini             # monospace:size=15 (SF Mono + Nerd fallback), gamma-correct-blending=yes, 8-bit tweak
+│   ├── gamemode/
+│   │   └── gamemode.ini         # GameMode settings and power profile hooks
 │   ├── bash/
 │   │   └── aliases.sh           # Shell aliases (agyd, oc, oca)
 │   ├── starship.toml            # Cross-shell prompt configuration

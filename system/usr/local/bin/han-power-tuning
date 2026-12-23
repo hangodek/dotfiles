@@ -31,22 +31,28 @@ read_int_sysfs() {
   printf '%s\n' "$fallback"
 }
 
-restore_rapl_max() {
+apply_profile_rapl() {
+  local profile=$1
   local pl_dir="$SYSFS_ROOT/bus/pci/devices/0000:00:04.0/power_limits"
-  local max_pl1 max_pl2
-  max_pl1=$(read_int_sysfs "$pl_dir/power_limit_0_max_uw" 28000000)
-  max_pl2=$(read_int_sysfs "$pl_dir/power_limit_1_max_uw" 60000000)
-  (( max_pl2 < max_pl1 )) && max_pl2=$max_pl1
+  local pl1 pl2
+  pl1=$(read_int_sysfs "$pl_dir/power_limit_0_max_uw" 28000000)
+  pl2=$(read_int_sysfs "$pl_dir/power_limit_1_max_uw" 60000000)
+  # Same limits as PROFILE_LIMITS in han.power-control/PowerLogic.js; performance gets the hardware max.
+  case "$profile" in
+    power-saver) (( pl1 > 10000000 )) && pl1=10000000; (( pl2 > 35000000 )) && pl2=35000000 ;;
+    balanced)    (( pl1 > 15000000 )) && pl1=15000000; (( pl2 > 35000000 )) && pl2=35000000 ;;
+  esac
+  (( pl2 < pl1 )) && pl2=$pl1
 
   local mmio_dir="$SYSFS_ROOT/class/powercap/intel-rapl-mmio:0"
   local rapl_dir="$SYSFS_ROOT/class/powercap/intel-rapl:0"
   if [[ -d "$mmio_dir" ]]; then
-    write_sysfs "$mmio_dir/constraint_0_power_limit_uw" "$max_pl1"
-    write_sysfs "$mmio_dir/constraint_1_power_limit_uw" "$max_pl2"
+    write_sysfs "$mmio_dir/constraint_0_power_limit_uw" "$pl1"
+    write_sysfs "$mmio_dir/constraint_1_power_limit_uw" "$pl2"
   fi
   if [[ -d "$rapl_dir" && -r "$rapl_dir/enabled" && $(<"$rapl_dir/enabled") == "1" ]]; then
-    write_sysfs "$rapl_dir/constraint_0_power_limit_uw" "$max_pl1"
-    write_sysfs "$rapl_dir/constraint_1_power_limit_uw" "$max_pl2"
+    write_sysfs "$rapl_dir/constraint_0_power_limit_uw" "$pl1"
+    write_sysfs "$rapl_dir/constraint_1_power_limit_uw" "$pl2"
   fi
 }
 
@@ -216,9 +222,9 @@ if [[ -n "$RUN_DIR" && -r "$RUN_DIR/han-power-tuning.last_profile" ]]; then
   prev_profile=$(<"$RUN_DIR/han-power-tuning.last_profile")
 fi
 
-# Restore hardware max PL1/PL2 when transitioning into performance on AC,
+# Set the profile's PL1/PL2 on every profile change so preset limits do not stick,
 # unless han-power-ctl just set a custom limit (e.g. Studio 22W/45W) within 5s.
-if [[ "$profile" == "performance" ]] && (( ac_online == 1 )) && [[ "$prev_profile" != "performance" ]]; then
+if [[ "$prev_profile" != "$profile" ]]; then
   skip_rapl=0
   if [[ -n "$RUN_DIR" && -r "$RUN_DIR/han-power-ctl.last" ]]; then
     read -r ctl_ts _ < "$RUN_DIR/han-power-ctl.last" || true
@@ -227,7 +233,7 @@ if [[ "$profile" == "performance" ]] && (( ac_online == 1 )) && [[ "$prev_profil
       skip_rapl=1
     fi
   fi
-  (( skip_rapl == 0 )) && restore_rapl_max
+  (( skip_rapl == 0 )) && apply_profile_rapl "$profile"
 fi
 
 if [[ -n "$RUN_DIR" ]] && mkdir -p "$RUN_DIR" 2>/dev/null && [[ -w "$RUN_DIR" ]]; then

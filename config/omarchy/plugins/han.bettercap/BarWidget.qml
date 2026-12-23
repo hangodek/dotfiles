@@ -320,7 +320,15 @@ BarWidget {
     return merged
   }
 
+  // Bettercap's arp.spoof falls back to the entire subnet when no target is set.
+  function rejectMissingArpTarget(vars) {
+    if (String((vars && vars["arp.spoof.targets"]) || "").trim() !== "") return false
+    root.setStatus(strings.t("msg.arpNeedsTarget"), true)
+    return true
+  }
+
   function startModuleWithVars(modName, vars, ensureRecon) {
+    if (modName === "arp.spoof" && rejectMissingArpTarget(vars)) return
     var cmds = []
     if (ensureRecon && !Boolean(root.modules["net.recon"])) {
       cmds.push("net.recon on")
@@ -359,6 +367,7 @@ BarWidget {
   }
 
   function applyModuleVars(vars) {
+    if (vars && vars["arp.spoof.targets"] !== undefined && rejectMissingArpTarget(vars)) return
     var cmds = []
     if (vars && typeof vars === "object") {
       var keys = Object.keys(vars)

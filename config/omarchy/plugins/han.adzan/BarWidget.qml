@@ -451,6 +451,12 @@ BarWidget {
     enqueueJsonWrite(root.lockStatusPath, { active: activeFlag === true })
   }
 
+  // A shutdown during a lock leaves lock.json active, which would keep han.break dismissed.
+  function clearStaleLockStatus() {
+    if (root.isPreviewMode || (root.lockEval && root.lockEval.locked)) return
+    publishLockStatus(false)
+  }
+
   function saveResolvedState() {
     root.resolvedKeys = MathLib.pruneResolvedKeys(root.resolvedKeys, 16)
     enqueueJsonWrite(root.lockStatePath, { resolvedKeys: root.resolvedKeys })
@@ -802,7 +808,7 @@ BarWidget {
         .arg(MathLib.methodMeta(root.methodId).name)
     )
     lines.push(strings.t("widget.tooltipHint"))
-    return MathLib.neutralizeMarkup(lines.join("\n"))
+    return lines.map(function(line) { return MathLib.neutralizeMarkup(line) }).join("\n")
   }
 
   function statusJson() {
@@ -910,10 +916,12 @@ BarWidget {
       } catch (e) {}
       root.lockStateLoaded = true
       root.updateNow(false)
+      root.clearStaleLockStatus()
     }
     onLoadFailed: {
       root.lockStateLoaded = true
       root.updateNow(false)
+      root.clearStaleLockStatus()
     }
   }
 

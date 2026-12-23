@@ -72,7 +72,15 @@ if [[ -d "$DOTFILES/config/omarchy/plugins" ]]; then
   for plugin_dir in "$DOTFILES/config/omarchy/plugins/"*; do
     if [[ -d $plugin_dir ]]; then
       plugin_name=$(basename "$plugin_dir")
-      rm -rf "$TARGET_HOME/.config/omarchy/plugins/$plugin_name"
+      plugin_dest="$TARGET_HOME/.config/omarchy/plugins/$plugin_name"
+      # Plugins are copied, not linked: keep any installed version that differs from the repo.
+      if [[ -d $plugin_dest ]] && ! diff -rq -x __pycache__ "$plugin_dir" "$plugin_dest" >/dev/null 2>&1; then
+        plugin_backup="$TARGET_HOME/.local/state/han-dotfiles/plugin-backups/$plugin_name.$(date +%s)"
+        mkdir -p "$(dirname "$plugin_backup")"
+        cp -a "$plugin_dest" "$plugin_backup"
+        echo "    installed $plugin_name differs from the repo; backed up to $plugin_backup"
+      fi
+      rm -rf "$plugin_dest"
       cp -a "$plugin_dir" "$TARGET_HOME/.config/omarchy/plugins/$plugin_name"
       echo "    installed plugin $plugin_name"
     fi

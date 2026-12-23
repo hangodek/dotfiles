@@ -48,4 +48,61 @@ for (const m of qml.matchAll(/strings\.tn?\(\s*"([^"]+)"/g)) {
   assert.ok(m[1] in enJson, `Missing i18n key in en.json: ${m[1]}`);
 }
 
+// 4. Quota expiration, staleness, and age formatting.
+const tFn = (key) => {
+  const template = String(enJson[key] ?? key);
+  return Object.assign(template, {
+    arg(val) {
+      return template.replace("%1", String(val));
+    },
+  });
+};
+const fmtNum = (n) => String(n);
+const baseNow = Date.parse("2026-12-20T12:00:00Z");
+
+assert.equal(context.isIsoExpired("2026-12-20T11:59:59Z", baseNow), true);
+assert.equal(context.isIsoExpired("2026-12-20T12:00:00Z", baseNow), true);
+assert.equal(context.isIsoExpired("2026-12-20T12:00:01Z", baseNow), false);
+assert.equal(context.isIsoExpired("", baseNow), false);
+assert.equal(context.isIsoExpired("invalid", baseNow), false);
+
+const halfExpired = {
+  fiveHourRemaining: 0,
+  fiveHourResetsAt: "2026-12-20T10:00:00Z",
+  weeklyRemaining: 72,
+  weeklyResetsAt: "2026-12-27T10:00:00Z",
+  quotaFetchedAtMs: baseNow - 30 * 60000,
+};
+assert.equal(context.minQuotaPct(halfExpired, baseNow), 72);
+assert.equal(context.formatQuotaLine(halfExpired, tFn, fmtNum, baseNow), "7d 72%");
+
+const allExpired = {
+  fiveHourRemaining: 0,
+  fiveHourResetsAt: "2026-12-20T10:00:00Z",
+  weeklyRemaining: 10,
+  weeklyResetsAt: "2026-12-20T11:00:00Z",
+  quotaFetchedAtMs: baseNow - 2 * 3600000,
+};
+assert.equal(context.minQuotaPct(allExpired, baseNow), null);
+assert.equal(String(context.formatQuotaLine(allExpired, tFn, fmtNum, baseNow)), enJson["panel.quotaResetPending"]);
+
+const noQuota = {
+  fiveHourRemaining: null,
+  fiveHourResetsAt: "",
+  weeklyRemaining: null,
+  weeklyResetsAt: "",
+  quotaFetchedAtMs: 0,
+};
+assert.equal(context.formatQuotaLine(noQuota, tFn, fmtNum, baseNow), "");
+
+assert.equal(context.isQuotaStale(0, baseNow), false);
+assert.equal(context.isQuotaStale(baseNow - 3599999, baseNow), false);
+assert.equal(context.isQuotaStale(baseNow - 3600000, baseNow), true);
+
+assert.equal(context.formatQuotaAge(0, baseNow, tFn, fmtNum), "");
+assert.equal(String(context.formatQuotaAge(baseNow - 5000, baseNow, tFn, fmtNum)), "now");
+assert.equal(context.formatQuotaAge(baseNow - 5 * 60000, baseNow, tFn, fmtNum), "5m ago");
+assert.equal(context.formatQuotaAge(baseNow - 3 * 3600000, baseNow, tFn, fmtNum), "3h ago");
+assert.equal(context.formatQuotaAge(baseNow - 2 * 86400000, baseNow, tFn, fmtNum), "2d ago");
+
 console.log("Model.js & UI safety tests passed!");
