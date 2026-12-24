@@ -64,6 +64,30 @@ NON_INTERACTIVE_SUBCOMMANDS = frozenset({
 STRIP_VALUE_FLAGS = frozenset({"-r", "--resume", "--conversation", "--prompt-interactive"})
 STRIP_BARE_FLAGS = frozenset({"-c", "--continue"})
 
+AUTO_SWITCH_THRESHOLD_PCT = 0
+AUTO_SWITCH_COOLDOWN_MS = 180_000
+LOG_EXHAUSTED_BACKOFF_MS = 1_800_000
+ALL_EXHAUSTED_NOTIFY_COOLDOWN_MS = 900_000
+MAX_LOG_READ_BYTES = 262_144
+MAX_RC_LOG_READ_BYTES = 1_048_576
+MAX_LOG_WATERMARKS = 32
+RC_DAEMON_UNIT = "antigravity-cli-daemon.service"
+
+RC_TOGGLE_RE = re.compile(r"\[RemoteControl\] Session toggle set to (true|false)")
+GLOG_WARN_ERR_RE = re.compile(r"^[EW]\d{4}\s+\d{2}:\d{2}:\d{2}")
+QUOTA_EXHAUSTED_RE = re.compile(
+    r"RESOURCE_EXHAUSTED"
+    r"|\bquota\s+(?:exceeded|exhausted)\b"
+    r"|\bout\s+of\s+quota\b"
+    r"|\bno\s+quota\s+remaining\b"
+    r"|\bHTTP\s+429\b|\bstatus(?:\s+code)?[:=]\s*429\b|\bToo Many Requests\b"
+    r"|\brate[- ]limit(?:ed)?\s+exceeded\b|\b(?:daily|weekly)\s+limit\s+reached\b",
+    re.IGNORECASE,
+)
+APPLY_AUTH_EMAIL_RE = re.compile(r"applyAuthResult:\s*email=([^\s,]+)")
+RC_DAEMON_ACTIVE_RE = re.compile(r"Daemon status:\s*(active|running)\b", re.IGNORECASE)
+RC_DAEMON_NAME_RE = re.compile(r"(?:^|\n)\s*(?:Instance|Name|Daemon name|Server name):\s*([^\r\n]+)", re.IGNORECASE)
+
 
 def now_ms() -> int:
     return int(time.time() * 1000)
@@ -86,36 +110,45 @@ def restart_log_file() -> Path:
     return state_dir() / "restart.log"
 
 
+def auto_switch_state_file() -> Path:
+    return state_dir() / "auto-switch.json"
+
+
 def shell_config_file() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     return base / "omarchy" / "shell.json"
 
 
-def read_auto_resume_setting() -> bool:
-    """Read han.agy-accounts autoResumeSessions from shell.json (default True)."""
+def read_plugin_setting(key: str, default: bool) -> bool:
+    """Read a boolean han.agy-accounts bar setting from shell.json."""
     path = shell_config_file()
     if not path.is_file():
-        return True
+        return default
     try:
         if path.stat().st_size > 262144:
-            return True
+            return default
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return True
+        return default
     if not isinstance(parsed, dict):
-        return True
+        return default
     layout = ((parsed.get("bar") or {}).get("layout"))
     if not isinstance(layout, dict):
-        return True
+        return default
     for entries in layout.values():
         if not isinstance(entries, list):
             continue
         for entry in entries:
             if isinstance(entry, dict) and entry.get("id") == VAULT_SERVICE:
-                val = entry.get("autoResumeSessions")
+                val = entry.get(key)
                 if isinstance(val, bool):
                     return val
-    return True
+    return default
+
+
+def read_auto_resume_setting() -> bool:
+    """Read han.agy-accounts autoResumeSessions from shell.json (default True)."""
+    return read_plugin_setting("autoResumeSessions", True)
 
 
 def log_restart_event(message: str) -> None:
@@ -468,6 +501,92 @@ def save_state(state: dict[str, Any]) -> bool:
     return True
 
 
+def _empty_auto_switch_state() -> dict[str, Any]:
+    return {
+        "version": 1,
+        "lastAutoSwitchAtMs": 0,
+        "lastExhaustedNotifyAtMs": 0,
+        "exhausted": {},
+        "logWatermarks": {},
+    }
+
+
+def load_auto_switch_state() -> dict[str, Any]:
+    path = auto_switch_state_file()
+    if not path.is_file():
+        return _empty_auto_switch_state()
+    try:
+        if path.stat().st_size > 262144:
+            return _empty_auto_switch_state()
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _empty_auto_switch_state()
+    if not isinstance(parsed, dict):
+        return _empty_auto_switch_state()
+
+    def _safe_ms(val: Any) -> int:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            return 0
+        return max(0, int(val))
+
+    exhausted: dict[str, dict[str, Any]] = {}
+    raw_exhausted = parsed.get("exhausted")
+    if isinstance(raw_exhausted, dict):
+        for raw_email, entry in raw_exhausted.items():
+            email = normalize_email(raw_email)
+            if not email or not isinstance(entry, dict):
+                continue
+            reason = sanitize_text(entry.get("reason"), 32)
+            exhausted[email] = {
+                "reason": reason,
+                "markedAtMs": _safe_ms(entry.get("markedAtMs")),
+                "untilMs": _safe_ms(entry.get("untilMs")),
+            }
+            if len(exhausted) >= MAX_ACCOUNTS:
+                break
+
+    watermarks: dict[str, dict[str, int]] = {}
+    raw_wm = parsed.get("logWatermarks")
+    if isinstance(raw_wm, dict):
+        for raw_path, entry in raw_wm.items():
+            if not isinstance(raw_path, str) or not raw_path or not isinstance(entry, dict):
+                continue
+            watermarks[raw_path] = {
+                "inode": _safe_ms(entry.get("inode")),
+                "offset": _safe_ms(entry.get("offset")),
+            }
+            if len(watermarks) >= MAX_LOG_WATERMARKS:
+                break
+
+    return {
+        "version": 1,
+        "lastAutoSwitchAtMs": _safe_ms(parsed.get("lastAutoSwitchAtMs")),
+        "lastExhaustedNotifyAtMs": _safe_ms(parsed.get("lastExhaustedNotifyAtMs")),
+        "exhausted": exhausted,
+        "logWatermarks": watermarks,
+    }
+
+
+def save_auto_switch_state(auto_state: dict[str, Any]) -> bool:
+    payload = {
+        "version": 1,
+        "lastAutoSwitchAtMs": max(0, int(auto_state.get("lastAutoSwitchAtMs") or 0)),
+        "lastExhaustedNotifyAtMs": max(0, int(auto_state.get("lastExhaustedNotifyAtMs") or 0)),
+        "exhausted": dict(list((auto_state.get("exhausted") or {}).items())[:MAX_ACCOUNTS]),
+        "logWatermarks": dict(list((auto_state.get("logWatermarks") or {}).items())[:MAX_LOG_WATERMARKS]),
+    }
+    encoded = json.dumps(payload, indent=2) + "\n"
+    path = auto_switch_state_file()
+    if path.is_file():
+        try:
+            if path.read_text(encoding="utf-8") == encoded:
+                return False
+        except OSError:
+            pass
+    atomic_write_private(path, encoded)
+    return True
+
+
 def sanitize_quota(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -758,7 +877,333 @@ def send_notification(title: str, body: str) -> None:
         pass
 
 
-def build_resume_argv(orig_argv: list[str], conversation_id: str) -> list[str]:
+def detect_session_remote_control(log_path: str, orig_argv: list[str]) -> bool:
+    """Return True if a session enabled Remote Control via flag or /remote-control toggle."""
+    if "--remote-control" in orig_argv:
+        return True
+    if not log_path:
+        return False
+    path = Path(log_path)
+    try:
+        st = path.stat()
+        if not os.path.isfile(path):
+            return False
+        with path.open("rb") as handle:
+            if st.st_size > MAX_RC_LOG_READ_BYTES:
+                handle.seek(st.st_size - MAX_RC_LOG_READ_BYTES)
+            chunk = handle.read(MAX_RC_LOG_READ_BYTES)
+    except OSError:
+        return False
+    text = chunk.decode("utf-8", errors="ignore")
+    matches = RC_TOGGLE_RE.findall(text)
+    if not matches:
+        return False
+    return matches[-1] == "true"
+
+
+def is_quota_exhausted_log_line(line: str) -> bool:
+    """Return True only for glog warning/error lines indicating quota exhaustion."""
+    return bool(GLOG_WARN_ERR_RE.match(line) and QUOTA_EXHAUSTED_RE.search(line))
+
+
+def _read_log_tail_auth_email(path: Path, end_offset: int) -> str:
+    if end_offset <= 0:
+        return ""
+    start = max(0, end_offset - MAX_LOG_READ_BYTES)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(start)
+            chunk = handle.read(end_offset - start)
+    except OSError:
+        return ""
+    matches = APPLY_AUTH_EMAIL_RE.findall(chunk.decode("utf-8", errors="ignore"))
+    if not matches:
+        return ""
+    return normalize_email(matches[-1])
+
+
+def _prune_log_watermarks(watermarks: dict[str, dict[str, int]], live_paths: list[str]) -> None:
+    if len(watermarks) <= MAX_LOG_WATERMARKS:
+        return
+    live_set = set(live_paths)
+    kept: dict[str, dict[str, int]] = {}
+    for p in live_paths:
+        if p in watermarks:
+            kept[p] = watermarks[p]
+    for p, val in reversed(list(watermarks.items())):
+        if len(kept) >= MAX_LOG_WATERMARKS:
+            break
+        if p not in live_set:
+            kept[p] = val
+    watermarks.clear()
+    watermarks.update(kept)
+
+
+def advance_log_watermarks(sessions: list[dict[str, Any]], auto_state: dict[str, Any]) -> None:
+    """Advance saved log watermarks for live sessions to EOF."""
+    watermarks = auto_state.setdefault("logWatermarks", {})
+    live_paths: list[str] = []
+    seen: set[str] = set()
+    for session in sessions:
+        log_path = str(session.get("logPath") or "")
+        if not log_path or log_path in seen:
+            continue
+        seen.add(log_path)
+        live_paths.append(log_path)
+        try:
+            st = os.stat(log_path)
+        except OSError:
+            continue
+        watermarks[log_path] = {"inode": int(st.st_ino), "offset": int(st.st_size)}
+    _prune_log_watermarks(watermarks, live_paths)
+
+
+def scan_session_logs_for_exhaustion(
+    sessions: list[dict[str, Any]],
+    active_email: str,
+    auto_state: dict[str, Any],
+) -> tuple[bool, str]:
+    """Scan new bytes of live session logs for quota exhaustion errors."""
+    active_norm = normalize_email(active_email)
+    watermarks = auto_state.setdefault("logWatermarks", {})
+    live_paths: list[str] = []
+    seen: set[str] = set()
+    exhausted_hit = False
+    snippet = ""
+
+    for session in sessions:
+        log_path = str(session.get("logPath") or "")
+        if not log_path or log_path in seen:
+            continue
+        seen.add(log_path)
+        live_paths.append(log_path)
+
+        path = Path(log_path)
+        try:
+            st = path.stat()
+            if not path.is_file():
+                continue
+        except OSError:
+            continue
+
+        ino = int(st.st_ino)
+        size = int(st.st_size)
+        if log_path not in watermarks:
+            watermarks[log_path] = {"inode": ino, "offset": size}
+            continue
+
+        prev = watermarks[log_path]
+        prev_ino = int(prev.get("inode") or 0)
+        prev_off = int(prev.get("offset") or 0)
+        if prev_ino != ino or prev_off > size or prev_off < 0:
+            start_off = max(0, size - MAX_LOG_READ_BYTES)
+        else:
+            start_off = prev_off
+
+        if size <= start_off:
+            watermarks[log_path] = {"inode": ino, "offset": size}
+            continue
+
+        read_off = (size - MAX_LOG_READ_BYTES) if (size - start_off > MAX_LOG_READ_BYTES) else start_off
+        try:
+            with path.open("rb") as handle:
+                handle.seek(read_off)
+                chunk = handle.read(MAX_LOG_READ_BYTES)
+        except OSError:
+            continue
+
+        watermarks[log_path] = {"inode": ino, "offset": size}
+        line_auth_email = _read_log_tail_auth_email(path, read_off) if read_off > 0 else ""
+
+        for line in chunk.decode("utf-8", errors="ignore").splitlines():
+            auth_match = APPLY_AUTH_EMAIL_RE.search(line)
+            if auth_match:
+                line_auth_email = normalize_email(auth_match.group(1))
+                continue
+            if not is_quota_exhausted_log_line(line):
+                continue
+            if active_norm and line_auth_email and line_auth_email != active_norm:
+                continue
+            if not exhausted_hit:
+                exhausted_hit = True
+                snippet = sanitize_text(line, 160)
+
+    _prune_log_watermarks(watermarks, live_paths)
+    return exhausted_hit, snippet
+
+
+def quota_exhausted_until_ms(
+    quota: dict[str, Any] | None,
+    now_dt: datetime,
+) -> tuple[bool, int]:
+    """Return (True, until_ms) if any non-expired quota bucket is at 0%."""
+    expired = expire_passed_quota(quota, now_dt)
+    if not expired:
+        return False, 0
+    now_epoch_ms = int(now_dt.timestamp() * 1000)
+    future_resets: list[int] = []
+    zeroed = False
+    for pct_key, reset_key in (
+        ("fiveHourRemaining", "fiveHourResetsAt"),
+        ("weeklyRemaining", "weeklyResetsAt"),
+    ):
+        pct = expired.get(pct_key)
+        if pct is not None and pct <= AUTO_SWITCH_THRESHOLD_PCT:
+            zeroed = True
+            dt = parse_iso_dt(expired.get(reset_key))
+            if dt is not None and dt > now_dt:
+                future_resets.append(int(dt.timestamp() * 1000))
+    if not zeroed:
+        return False, 0
+    until_ms = min(future_resets) if future_resets else (now_epoch_ms + LOG_EXHAUSTED_BACKOFF_MS)
+    return True, until_ms
+
+
+def _earliest_future_reset_ms(quota: dict[str, Any] | None, now_dt: datetime) -> int:
+    expired = expire_passed_quota(quota, now_dt)
+    if not expired:
+        return 0
+    future_resets: list[int] = []
+    for reset_key in ("fiveHourResetsAt", "weeklyResetsAt"):
+        dt = parse_iso_dt(expired.get(reset_key))
+        if dt is not None and dt > now_dt:
+            future_resets.append(int(dt.timestamp() * 1000))
+    return min(future_resets) if future_resets else 0
+
+
+def rank_rotation_candidates(
+    state: dict[str, Any],
+    active_email: str,
+    auto_state: dict[str, Any],
+    now_ms_val: int,
+    now_dt: datetime,
+) -> list[str]:
+    """Rank eligible rotation target emails in priority + round-robin order."""
+    accounts = state.get("accounts") or []
+    if len(accounts) < 2:
+        return []
+    emails = [a["email"] for a in accounts]
+    if active_email in emails:
+        start_idx = (emails.index(active_email) + 1) % len(accounts)
+        ordered = [accounts[(start_idx + offset) % len(accounts)] for offset in range(len(accounts))]
+    else:
+        ordered = list(accounts)
+
+    exhausted_map = auto_state.get("exhausted") or {}
+    scored: list[tuple[tuple[int, int, int], str]] = []
+    for rr_idx, acct in enumerate(ordered):
+        email = acct["email"]
+        if email == active_email:
+            continue
+        ex_entry = exhausted_map.get(email)
+        if isinstance(ex_entry, dict) and int(ex_entry.get("untilMs") or 0) > now_ms_val:
+            continue
+        merged = merge_quota(acct.get("quota"), read_omarchy_cached_quota(email))
+        effective = expire_passed_quota(merged, now_dt)
+        values: list[int] = []
+        if effective is not None:
+            for pct_key in ("fiveHourRemaining", "weeklyRemaining"):
+                val = effective.get(pct_key)
+                if val is not None:
+                    values.append(int(val))
+        if any(v <= AUTO_SWITCH_THRESHOLD_PCT for v in values):
+            continue
+        if values:
+            min_rem = min(values)
+            key = (0, -min_rem, rr_idx)
+        else:
+            key = (1, 0, rr_idx)
+        scored.append((key, email))
+
+    scored.sort(key=lambda item: item[0])
+    return [email for _, email in scored]
+
+
+def choose_rotation_target(
+    state: dict[str, Any],
+    active_email: str,
+    auto_state: dict[str, Any],
+    now_ms_val: int,
+    now_dt: datetime,
+) -> str:
+    """Return the highest-ranked eligible rotation target email, or ''."""
+    candidates = rank_rotation_candidates(state, active_email, auto_state, now_ms_val, now_dt)
+    return candidates[0] if candidates else ""
+
+
+def sync_remote_control_daemon() -> bool:
+    """Restart an active Remote Control daemon so it picks up the new account."""
+    try:
+        if shutil.which("systemctl"):
+            check = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", RC_DAEMON_UNIT],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if check.returncode == 0:
+                restart = subprocess.run(
+                    ["systemctl", "--user", "restart", RC_DAEMON_UNIT],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                ok = restart.returncode == 0
+                log_restart_event(f"remote-control systemd restart unit={RC_DAEMON_UNIT} ok={ok}")
+                return ok
+
+        if shutil.which("agy"):
+            status = subprocess.run(
+                ["agy", "remote-control", "status"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            stdout = status.stdout or ""
+            if status.returncode != 0 or not RC_DAEMON_ACTIVE_RE.search(stdout):
+                return False
+            name_match = RC_DAEMON_NAME_RE.search(stdout)
+            instance_name = ""
+            if name_match:
+                candidate = sanitize_text(name_match.group(1), 64)
+                if candidate and not candidate.startswith("-"):
+                    instance_name = candidate
+            stop = subprocess.run(
+                ["agy", "remote-control", "stop"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if stop.returncode != 0:
+                log_restart_event(f"remote-control cli stop failed rc={stop.returncode}")
+                return False
+            start_cmd = ["agy", "remote-control", "start"]
+            if instance_name:
+                start_cmd.extend(["--name", instance_name])
+            start = subprocess.run(
+                start_cmd,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            ok = start.returncode == 0
+            log_restart_event(f"remote-control cli restart name={instance_name or 'default'} ok={ok}")
+            return ok
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log_restart_event(f"remote-control daemon sync error: {exc}")
+    return False
+
+
+def build_resume_argv(
+    orig_argv: list[str],
+    conversation_id: str,
+    remote_control: bool = False,
+) -> list[str]:
     """Rebuild interactive agy args preserving options while targeting conversation_id."""
     result = ["agy"]
     i = 1
@@ -775,6 +1220,9 @@ def build_resume_argv(orig_argv: list[str], conversation_id: str) -> list[str]:
             continue
         result.append(arg)
         i += 1
+
+    if remote_control and "--remote-control" not in result:
+        result.append("--remote-control")
 
     if conversation_id and CONV_ID_RE.match(conversation_id):
         result.extend(["--conversation", conversation_id])
@@ -799,8 +1247,11 @@ def is_interactive_agy_argv(argv: list[str]) -> bool:
     return True
 
 
-def discover_interactive_agy_sessions(proc_root: Path = Path("/proc")) -> list[dict[str, Any]]:
-    """Find live interactive agy TUI processes with their cwd and conversation ID."""
+def discover_interactive_agy_sessions(
+    proc_root: Path = Path("/proc"),
+    sync_remote_control: bool = False,
+) -> list[dict[str, Any]]:
+    """Find live interactive agy TUI processes with their cwd, conversation ID, and log path."""
     uid = os.getuid()
     sessions: list[dict[str, Any]] = []
     try:
@@ -842,6 +1293,16 @@ def discover_interactive_agy_sessions(proc_root: Path = Path("/proc")) -> list[d
         if not os.path.isdir(cwd):
             cwd = str(Path.home())
 
+        log_path = ""
+        for fd_name in ("1", "2"):
+            try:
+                target = os.readlink(entry / "fd" / fd_name)
+            except OSError:
+                continue
+            if target.endswith(".log") and "/log/" in target:
+                log_path = target
+                break
+
         conv_id = ""
         db_fallback = ""
         try:
@@ -863,11 +1324,18 @@ def discover_interactive_agy_sessions(proc_root: Path = Path("/proc")) -> list[d
             pass
 
         chosen_id = conv_id or db_fallback
+        remote_control = detect_session_remote_control(log_path, argv)
         sessions.append({
             "pid": pid,
             "cwd": cwd,
             "conversationId": chosen_id,
-            "resumeArgv": build_resume_argv(argv, chosen_id),
+            "logPath": log_path,
+            "remoteControl": remote_control,
+            "resumeArgv": build_resume_argv(
+                argv,
+                chosen_id,
+                remote_control=(sync_remote_control and remote_control),
+            ),
         })
 
     sessions.sort(key=lambda s: s["pid"])
@@ -1564,6 +2032,10 @@ def build_status_response(
     error: str = "",
     pending_restart: bool = False,
     with_sessions: bool = False,
+    auto_switched: bool = False,
+    switch_reason: str = "",
+    switched_from: str = "",
+    all_exhausted: bool = False,
 ) -> dict[str, Any]:
     rows = []
     for acct in state["accounts"]:
@@ -1590,6 +2062,10 @@ def build_status_response(
         "activeEmail": active_email,
         "runningSessionCount": running_count,
         "pendingRestart": pending_restart,
+        "autoSwitched": auto_switched,
+        "switchReason": switch_reason,
+        "switchedFrom": switched_from,
+        "allExhausted": all_exhausted,
         "accounts": rows,
     }
 
@@ -1638,7 +2114,13 @@ def cmd_status(refresh: bool, with_sessions: bool = False) -> int:
     return 0
 
 
-def cmd_switch(target: str, notify: bool, auto_resume: bool = False, defer_worker: bool = False) -> int:
+def cmd_switch(
+    target: str,
+    notify: bool,
+    auto_resume: bool = False,
+    defer_worker: bool = False,
+    sync_rc: bool = True,
+) -> int:
     state = load_state()
     try:
         active_email, keyring_ok = snapshot_active_into_vault(state)
@@ -1686,9 +2168,20 @@ def cmd_switch(target: str, notify: bool, auto_resume: bool = False, defer_worke
     pending_restart = False
     if target_email != active_email:
         trigger_omarchy_usage_refresh()
-        sessions = discover_interactive_agy_sessions() if auto_resume else []
+        if sync_rc:
+            sync_remote_control_daemon()
+        sessions = discover_interactive_agy_sessions(sync_remote_control=sync_rc) if auto_resume else []
+        if sessions or auto_switch_state_file().is_file():
+            wm_sessions = (
+                sessions
+                if auto_resume
+                else discover_interactive_agy_sessions(sync_remote_control=False)
+            )
+            auto_state = load_auto_switch_state()
+            advance_log_watermarks(wm_sessions, auto_state)
+            save_auto_switch_state(auto_state)
         log_restart_event(
-            f"switch {active_email or 'none'} -> {target_email} auto_resume={auto_resume} defer={defer_worker} sessions={[s['pid'] for s in sessions]}"
+            f"switch {active_email or 'none'} -> {target_email} auto_resume={auto_resume} defer={defer_worker} sync_rc={sync_rc} sessions={[s['pid'] for s in sessions]}"
         )
         if sessions:
             if defer_worker:
@@ -1704,6 +2197,188 @@ def cmd_switch(target: str, notify: bool, auto_resume: bool = False, defer_worke
                 send_notification("Antigravity", f"Switched to {acct['label']}")
 
     print(json.dumps(build_status_response(state, target_email, True, pending_restart=pending_restart)))
+    return 0
+
+
+def cmd_auto_check(
+    refresh_active: bool = False,
+    notify: bool = False,
+    auto_resume: bool = False,
+    defer_worker: bool = False,
+    sync_rc: bool = True,
+) -> int:
+    state = load_state()
+    try:
+        active_email, keyring_ok = snapshot_active_into_vault(state)
+    except KeyringError as exc:
+        print(json.dumps(build_status_response(state, "", False, str(exc))))
+        return 1
+
+    if not keyring_ok or not active_email or len(state["accounts"]) < 2:
+        print(json.dumps(build_status_response(state, active_email, keyring_ok)))
+        return 0
+
+    now_dt = datetime.now(timezone.utc)
+    now_ms_val = int(now_dt.timestamp() * 1000)
+    auto_state = load_auto_switch_state()
+    auto_state["exhausted"] = {
+        email: entry
+        for email, entry in (auto_state.get("exhausted") or {}).items()
+        if int(entry.get("untilMs") or 0) > now_ms_val
+    }
+
+    sessions = discover_interactive_agy_sessions(sync_remote_control=sync_rc)
+    log_exhausted, log_snippet = scan_session_logs_for_exhaustion(sessions, active_email, auto_state)
+
+    active_acct = find_account(state, active_email)
+    if refresh_active and active_acct is not None:
+        live = fetch_live_quota(None)
+        if live:
+            active_acct["quota"] = live
+            save_state(state)
+
+    active_quota = merge_quota(
+        active_acct.get("quota") if active_acct is not None else None,
+        read_omarchy_cached_quota(active_email),
+    )
+    quota_zero, quota_until = quota_exhausted_until_ms(active_quota, now_dt)
+    if quota_zero:
+        reason = "quota_zero"
+        until_ms = quota_until
+    elif log_exhausted:
+        reason = "log_exhausted"
+        future_reset = _earliest_future_reset_ms(active_quota, now_dt)
+        until_ms = future_reset if future_reset > now_ms_val else (now_ms_val + LOG_EXHAUSTED_BACKOFF_MS)
+    else:
+        active_ex = auto_state["exhausted"].get(active_email)
+        if (
+            isinstance(active_ex, dict)
+            and int(active_ex.get("untilMs") or 0) > now_ms_val
+            and not rank_rotation_candidates(state, active_email, auto_state, now_ms_val, now_dt)
+        ):
+            save_auto_switch_state(auto_state)
+            print(json.dumps(build_status_response(
+                state,
+                active_email,
+                True,
+                auto_switched=False,
+                switch_reason="all_exhausted",
+                all_exhausted=True,
+            )))
+            return 0
+        save_auto_switch_state(auto_state)
+        print(json.dumps(build_status_response(state, active_email, True)))
+        return 0
+
+    auto_state["exhausted"][active_email] = {
+        "reason": reason,
+        "markedAtMs": now_ms_val,
+        "untilMs": until_ms,
+    }
+
+    last_switch = int(auto_state.get("lastAutoSwitchAtMs") or 0)
+    if last_switch > 0 and (now_ms_val - last_switch) < AUTO_SWITCH_COOLDOWN_MS:
+        save_auto_switch_state(auto_state)
+        print(json.dumps(build_status_response(state, active_email, True, switch_reason="cooldown")))
+        return 0
+
+    target_email = ""
+    target_cred: str | None = None
+    for candidate in rank_rotation_candidates(state, active_email, auto_state, now_ms_val, now_dt):
+        try:
+            cred = read_vault_credential(candidate)
+        except KeyringError:
+            cred = None
+        if cred and parse_credential_metadata(cred):
+            target_email = candidate
+            target_cred = cred
+            break
+
+    if target_email and target_cred:
+        target_acct = find_account(state, target_email)
+        try:
+            write_active_credential(target_cred)
+            if target_acct is not None:
+                target_acct["lastUsedAtMs"] = now_ms_val
+            save_state(state)
+        except KeyringError as exc:
+            save_auto_switch_state(auto_state)
+            print(json.dumps(build_status_response(state, active_email, False, str(exc))))
+            return 1
+
+        auto_state["lastAutoSwitchAtMs"] = now_ms_val
+        auto_state["exhausted"].pop(target_email, None)
+        advance_log_watermarks(sessions, auto_state)
+        save_auto_switch_state(auto_state)
+
+        trigger_omarchy_usage_refresh()
+        if sync_rc:
+            sync_remote_control_daemon()
+
+        pending_restart = False
+        active_sessions = sessions if auto_resume else []
+        if active_sessions:
+            if defer_worker:
+                atomic_write_private(pending_restart_file(), json.dumps(active_sessions))
+                pending_restart = True
+            else:
+                spawn_restart_worker(active_sessions)
+
+        log_restart_event(
+            f"auto-switch {active_email} -> {target_email} reason={reason} "
+            f"snippet={log_snippet!r} auto_resume={auto_resume} defer={defer_worker} "
+            f"sync_rc={sync_rc} sessions={[s['pid'] for s in active_sessions]}"
+        )
+        if notify:
+            label = target_acct["label"] if target_acct is not None else default_label_for_email(target_email)
+            reason_text = "0% quota" if reason == "quota_zero" else "limit error"
+            if active_sessions:
+                noun = "session" if len(active_sessions) == 1 else "sessions"
+                send_notification(
+                    "Antigravity",
+                    f"Auto-switched to {label} ({reason_text}; resuming {len(active_sessions)} {noun})",
+                )
+            else:
+                send_notification("Antigravity", f"Auto-switched to {label} ({reason_text})")
+
+        print(json.dumps(build_status_response(
+            state,
+            target_email,
+            True,
+            pending_restart=pending_restart,
+            auto_switched=True,
+            switch_reason=reason,
+            switched_from=active_email,
+            all_exhausted=False,
+        )))
+        return 0
+
+    # No eligible candidate left.
+    last_notify = int(auto_state.get("lastExhaustedNotifyAtMs") or 0)
+    if notify and (last_notify == 0 or (now_ms_val - last_notify) >= ALL_EXHAUSTED_NOTIFY_COOLDOWN_MS):
+        reset_candidates = [
+            int(entry.get("untilMs") or 0)
+            for entry in auto_state["exhausted"].values()
+            if int(entry.get("untilMs") or 0) > now_ms_val
+        ]
+        if reset_candidates:
+            earliest_ms = min(reset_candidates)
+            mins = max(1, round((earliest_ms - now_ms_val) / 60_000))
+            hint = f" (next check in ~{mins}m)" if mins < 120 else f" (next check in ~{round(mins / 60)}h)"
+        else:
+            hint = ""
+        send_notification("Antigravity", f"All saved Antigravity accounts are exhausted{hint}")
+        auto_state["lastExhaustedNotifyAtMs"] = now_ms_val
+
+    save_auto_switch_state(auto_state)
+    print(json.dumps(build_status_response(
+        state,
+        active_email,
+        True,
+        auto_switched=False,
+        switch_reason="all_exhausted",
+        all_exhausted=True,
+    )))
     return 0
 
 
@@ -1842,6 +2517,17 @@ def main(argv: list[str] | None = None) -> int:
     p_switch.add_argument("--auto-resume", dest="auto_resume", action="store_true", default=None, help="Restart and resume open agy sessions")
     p_switch.add_argument("--no-auto-resume", dest="auto_resume", action="store_false", help="Do not restart open agy sessions")
     p_switch.add_argument("--defer-worker", action="store_true", help="Write pending-restart.json for external worker launch")
+    p_switch.add_argument("--sync-rc", dest="sync_rc", action="store_true", default=None, help="Sync Remote Control on switch")
+    p_switch.add_argument("--no-sync-rc", dest="sync_rc", action="store_false", help="Do not sync Remote Control on switch")
+
+    p_auto = sub.add_parser("auto-check", help="Check active account exhaustion and auto-switch if eligible")
+    p_auto.add_argument("--refresh-active", action="store_true", help="Fetch live quota for the active account first")
+    p_auto.add_argument("--notify", action="store_true", help="Send desktop notification on auto-switch or all-exhausted")
+    p_auto.add_argument("--auto-resume", dest="auto_resume", action="store_true", default=None, help="Restart and resume open agy sessions")
+    p_auto.add_argument("--no-auto-resume", dest="auto_resume", action="store_false", help="Do not restart open agy sessions")
+    p_auto.add_argument("--defer-worker", action="store_true", help="Write pending-restart.json for external worker launch")
+    p_auto.add_argument("--sync-rc", dest="sync_rc", action="store_true", default=None, help="Sync Remote Control on switch")
+    p_auto.add_argument("--no-sync-rc", dest="sync_rc", action="store_false", help="Do not sync Remote Control on switch")
 
     p_rename = sub.add_parser("rename", help="Set friendly label for a saved account")
     p_rename.add_argument("email")
@@ -1863,7 +2549,24 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(refresh=args.refresh, with_sessions=args.with_sessions)
     if args.command == "switch":
         auto_resume = read_auto_resume_setting() if args.auto_resume is None else args.auto_resume
-        return cmd_switch(args.target, notify=args.notify, auto_resume=auto_resume, defer_worker=args.defer_worker)
+        sync_rc = read_plugin_setting("syncRemoteControl", True) if args.sync_rc is None else args.sync_rc
+        return cmd_switch(
+            args.target,
+            notify=args.notify,
+            auto_resume=auto_resume,
+            defer_worker=args.defer_worker,
+            sync_rc=sync_rc,
+        )
+    if args.command == "auto-check":
+        auto_resume = read_auto_resume_setting() if args.auto_resume is None else args.auto_resume
+        sync_rc = read_plugin_setting("syncRemoteControl", True) if args.sync_rc is None else args.sync_rc
+        return cmd_auto_check(
+            refresh_active=args.refresh_active,
+            notify=args.notify,
+            auto_resume=auto_resume,
+            defer_worker=args.defer_worker,
+            sync_rc=sync_rc,
+        )
     if args.command == "rename":
         return cmd_rename(args.email, args.label)
     if args.command == "remove":

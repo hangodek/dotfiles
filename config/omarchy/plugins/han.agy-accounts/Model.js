@@ -38,6 +38,10 @@ function normalizePayload(rawText) {
       activeEmail: "",
       runningSessionCount: 0,
       pendingRestart: false,
+      autoSwitched: false,
+      switchReason: "",
+      switchedFrom: "",
+      allExhausted: false,
       accounts: []
     };
   }
@@ -49,6 +53,10 @@ function normalizePayload(rawText) {
       activeEmail: "",
       runningSessionCount: 0,
       pendingRestart: false,
+      autoSwitched: false,
+      switchReason: "",
+      switchedFrom: "",
+      allExhausted: false,
       accounts: []
     };
   }
@@ -82,6 +90,10 @@ function normalizePayload(rawText) {
     activeEmail: String(parsed.activeEmail || "").trim().slice(0, 254),
     runningSessionCount: Math.max(0, Math.min(99, Number(parsed.runningSessionCount) || 0)),
     pendingRestart: parsed.pendingRestart === true,
+    autoSwitched: parsed.autoSwitched === true,
+    switchReason: String(parsed.switchReason || "").trim().slice(0, 32),
+    switchedFrom: String(parsed.switchedFrom || "").trim().slice(0, 254),
+    allExhausted: parsed.allExhausted === true,
     accounts: accounts
   };
 }

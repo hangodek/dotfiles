@@ -17,7 +17,9 @@
     "defaultSection": "right",
     "defaults": {
       "showLabel": false,
-      "autoResumeSessions": true
+      "autoResumeSessions": true,
+      "autoSwitch": false,
+      "syncRemoteControl": true
     },
     "schema": [
       {
@@ -30,6 +32,18 @@
         "key": "autoResumeSessions",
         "type": "boolean",
         "label": "Automatically restart & resume open agy sessions when switching",
+        "defaultValue": true
+      },
+      {
+        "key": "autoSwitch",
+        "type": "boolean",
+        "label": "Auto-switch when active account hits 0% quota",
+        "defaultValue": false
+      },
+      {
+        "key": "syncRemoteControl",
+        "type": "boolean",
+        "label": "Sync Remote Control when switching accounts",
         "defaultValue": true
       }
     ]

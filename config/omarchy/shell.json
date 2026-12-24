@@ -104,7 +104,8 @@
         },
         {
           "id": "han.agy-accounts",
-          "showLabel": false
+          "showLabel": false,
+          "autoSwitch": true
         },
         {
           "id": "omarchy.bluetooth"

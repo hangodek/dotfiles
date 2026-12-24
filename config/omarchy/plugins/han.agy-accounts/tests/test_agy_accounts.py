@@ -78,6 +78,7 @@ class TestAgyAccounts(unittest.TestCase):
         )
         self.env_patch.start()
         self._discover_patch = mock.patch.object(agy_accounts, "discover_interactive_agy_sessions", return_value=[])
+        self._rc_daemon_patch = mock.patch.object(agy_accounts, "sync_remote_control_daemon", return_value=False)
         self.patches = [
             mock.patch.object(agy_accounts, "secret_lookup", side_effect=self.keyring.lookup),
             mock.patch.object(agy_accounts, "secret_store", side_effect=self.keyring.store),
@@ -85,6 +86,7 @@ class TestAgyAccounts(unittest.TestCase):
             mock.patch.object(agy_accounts, "trigger_omarchy_usage_refresh"),
             mock.patch.object(agy_accounts, "send_notification"),
             self._discover_patch,
+            self._rc_daemon_patch,
         ]
         for p in self.patches:
             p.start()
@@ -1095,6 +1097,357 @@ class TestAgyAccounts(unittest.TestCase):
         self.assertEqual(captured["xdg_open_target"], "/usr/bin/true")
         # Temporary probe HOME must be cleaned up.
         self.assertFalse(Path(captured["env"]["HOME"]).exists())
+
+    def test_read_plugin_setting_for_auto_switch_and_sync_rc(self) -> None:
+        cfg_dir = self.root / "config" / "omarchy"
+        cfg_dir.mkdir(parents=True)
+        cfg_file = cfg_dir / "shell.json"
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.root / "config")}):
+            self.assertFalse(agy_accounts.read_plugin_setting("autoSwitch", False))
+            self.assertTrue(agy_accounts.read_plugin_setting("syncRemoteControl", True))
+            cfg_file.write_text(json.dumps({
+                "bar": {"layout": {"right": [{
+                    "id": "han.agy-accounts",
+                    "autoSwitch": True,
+                    "syncRemoteControl": False,
+                }]}}
+            }), encoding="utf-8")
+            self.assertTrue(agy_accounts.read_plugin_setting("autoSwitch", False))
+            self.assertFalse(agy_accounts.read_plugin_setting("syncRemoteControl", True))
+
+    def test_is_quota_exhausted_log_line_strict_matching(self) -> None:
+        positives = [
+            "E1224 12:33:26.759085 1996 client.go:123] RESOURCE_EXHAUSTED: quota exceeded",
+            "W1224 12:33:26.759085 1996 http.go:45] HTTP 429 Too Many Requests",
+            "E1224 12:33:26.759085 1996 rpc.go:99] status code: 429",
+            "E1224 12:33:26.759085 1996 rpc.go:99] status=429",
+            "W1224 12:33:26.759085 1996 pool.go:12] out of quota for this window",
+            "E1224 12:33:26.759085 1996 pool.go:12] no quota remaining",
+            "W1224 12:33:26.759085 1996 limit.go:12] rate-limit exceeded",
+            "E1224 12:33:26.759085 1996 limit.go:12] weekly limit reached",
+            "E1224 12:33:26.759085 1996 limit.go:12] daily limit reached",
+        ]
+        for line in positives:
+            self.assertTrue(agy_accounts.is_quota_exhausted_log_line(line), f"Expected match: {line}")
+
+        negatives = [
+            "I1224 12:33:26.759085 1996 client.go:123] RESOURCE_EXHAUSTED",
+            "I1224 12:33:26.759085 1996 quota_manager.go:74] doRefreshQuota",
+            "W1224 12:33:26.759085 1996 quota_manager.go:74] doRefreshQuota failed: context canceled",
+            "I1224 12:33:26.759085 1996 auth.go:50] applyAuthResult: email=a@b.com, quotaProject=proj",
+            "E1224 12:33:26.759085 1996 remote_control_v2.go:20] stream closed",
+            "plain text RESOURCE_EXHAUSTED without glog prefix",
+        ]
+        for line in negatives:
+            self.assertFalse(agy_accounts.is_quota_exhausted_log_line(line), f"Unexpected match: {line}")
+
+    def test_scan_session_logs_watermarks_rotation_and_stale_auth(self) -> None:
+        log_dir = self.root / "log"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "cli-1.log"
+        log_file.write_text(
+            "I1224 10:00:00.000000 100 auth.go:1] applyAuthResult: email=alice@example.com, authMethod=consumer\n"
+            "E1224 10:00:01.000000 100 client.go:1] RESOURCE_EXHAUSTED: historical error\n",
+            encoding="utf-8",
+        )
+        sessions = [{"logPath": str(log_file)}]
+        auto_state = agy_accounts.load_auto_switch_state()
+
+        # First sight initializes watermark at EOF without tripping on historical error.
+        hit, _ = agy_accounts.scan_session_logs_for_exhaustion(sessions, "alice@example.com", auto_state)
+        self.assertFalse(hit)
+        self.assertEqual(auto_state["logWatermarks"][str(log_file)]["offset"], log_file.stat().st_size)
+
+        # Appending an exhaustion line for a DIFFERENT email must be ignored.
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                "I1224 10:01:00.000000 100 auth.go:1] applyAuthResult: email=old@example.com, authMethod=consumer\n"
+                "E1224 10:01:01.000000 100 client.go:1] HTTP 429 Too Many Requests\n"
+            )
+        hit, _ = agy_accounts.scan_session_logs_for_exhaustion(sessions, "alice@example.com", auto_state)
+        self.assertFalse(hit)
+
+        # Appending auth match + exhaustion line for active email must trigger.
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                "I1224 10:02:00.000000 100 auth.go:1] applyAuthResult: email=alice@example.com, authMethod=consumer\n"
+                "W1224 10:02:01.000000 100 client.go:1] quota exceeded\n"
+            )
+        hit, snippet = agy_accounts.scan_session_logs_for_exhaustion(sessions, "alice@example.com", auto_state)
+        self.assertTrue(hit)
+        self.assertIn("quota exceeded", snippet)
+
+        # Inode rotation resets offset and detects exhaustion in the new file.
+        new_log = log_dir / "cli-1-new.log"
+        new_log.write_text(
+            "E1224 10:03:00.000000 100 client.go:1] RESOURCE_EXHAUSTED after rotate\n",
+            encoding="utf-8",
+        )
+        os.replace(new_log, log_file)
+        hit, snippet = agy_accounts.scan_session_logs_for_exhaustion(sessions, "alice@example.com", auto_state)
+        self.assertTrue(hit)
+        self.assertIn("RESOURCE_EXHAUSTED", snippet)
+
+    def test_detect_remote_control_and_discover_preserves_flag(self) -> None:
+        self._discover_patch.stop()
+        log_dir = self.root / "log"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "cli-rc.log"
+        log_file.write_text(
+            "I1224 12:33:26.759085 1996 server.go:10776] [RemoteControl] Session toggle set to true\n"
+            "I1224 12:34:00.000000 1996 server.go:10776] [RemoteControl] Session toggle set to false\n"
+            "I1224 12:35:00.000000 1996 server.go:10776] [RemoteControl] Session toggle set to true\n",
+            encoding="utf-8",
+        )
+
+        self.assertTrue(agy_accounts.detect_session_remote_control(str(log_file), ["agy"]))
+        self.assertTrue(agy_accounts.detect_session_remote_control("", ["agy", "--remote-control"]))
+
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write("I1224 12:36:00.000000 1996 server.go:10776] [RemoteControl] Session toggle set to false\n")
+        self.assertFalse(agy_accounts.detect_session_remote_control(str(log_file), ["agy"]))
+
+        # build_resume_argv avoids duplicate --remote-control.
+        once = agy_accounts.build_resume_argv(["agy", "--remote-control"], "conv-12345678", remote_control=True)
+        self.assertEqual(once.count("--remote-control"), 1)
+        added = agy_accounts.build_resume_argv(["agy", "--model", "gemini-4"], "conv-12345678", remote_control=True)
+        self.assertEqual(added.count("--remote-control"), 1)
+        without = agy_accounts.build_resume_argv(["agy", "--model", "gemini-4"], "conv-12345678", remote_control=False)
+        self.assertNotIn("--remote-control", without)
+
+        # Toggle back to true and verify discover_interactive_agy_sessions attaches logPath & flag.
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write("I1224 12:37:00.000000 1996 server.go:10776] [RemoteControl] Session toggle set to true\n")
+        proc_root = self.root / "proc"
+        work_dir = self.root / "proj"
+        work_dir.mkdir(parents=True)
+        p1 = proc_root / "5150"
+        (p1 / "fd").mkdir(parents=True)
+        (p1 / "cmdline").write_bytes(b"agy\x00--dangerously-skip-permissions\x00")
+        os.symlink("/dev/pts/1", p1 / "fd" / "0")
+        os.symlink(str(log_file), p1 / "fd" / "1")
+        os.symlink(str(work_dir), p1 / "cwd")
+        os.symlink("/home/han/.gemini/antigravity-cli/presence/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.lock", p1 / "fd" / "9")
+
+        sessions_sync = agy_accounts.discover_interactive_agy_sessions(proc_root, sync_remote_control=True)
+        self.assertEqual(sessions_sync[0]["logPath"], str(log_file))
+        self.assertTrue(sessions_sync[0]["remoteControl"])
+        self.assertIn("--remote-control", sessions_sync[0]["resumeArgv"])
+
+        sessions_nosync = agy_accounts.discover_interactive_agy_sessions(proc_root, sync_remote_control=False)
+        self.assertTrue(sessions_nosync[0]["remoteControl"])
+        self.assertNotIn("--remote-control", sessions_nosync[0]["resumeArgv"])
+
+    def test_sync_remote_control_daemon_systemd_and_cli_fallback(self) -> None:
+        self._rc_daemon_patch.stop()
+        calls: list[list[str]] = []
+
+        # 1. Active systemd unit gets restarted.
+        def fake_systemd_active(cmd, **_kwargs):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+             mock.patch("subprocess.run", side_effect=fake_systemd_active):
+            self.assertTrue(agy_accounts.sync_remote_control_daemon())
+        self.assertEqual(
+            calls,
+            [
+                ["systemctl", "--user", "is-active", "--quiet", "antigravity-cli-daemon.service"],
+                ["systemctl", "--user", "restart", "antigravity-cli-daemon.service"],
+            ],
+        )
+
+        # 2. Inactive systemd + inactive CLI status is a no-op.
+        calls.clear()
+
+        def fake_all_inactive(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[0] == "systemctl":
+                return mock.Mock(returncode=3, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout="Daemon status: inactive\n", stderr="")
+
+        with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+             mock.patch("subprocess.run", side_effect=fake_all_inactive):
+            self.assertFalse(agy_accounts.sync_remote_control_daemon())
+        self.assertEqual(len(calls), 2)
+
+        # 3. Inactive systemd + active CLI fallback restarts preserving --name.
+        calls.clear()
+
+        def fake_cli_active(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[0] == "systemctl":
+                return mock.Mock(returncode=3, stdout="", stderr="")
+            if cmd == ["agy", "remote-control", "status"]:
+                return mock.Mock(returncode=0, stdout="Daemon status: active\nName: workbox\n", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+             mock.patch("subprocess.run", side_effect=fake_cli_active):
+            self.assertTrue(agy_accounts.sync_remote_control_daemon())
+        self.assertEqual(
+            calls,
+            [
+                ["systemctl", "--user", "is-active", "--quiet", "antigravity-cli-daemon.service"],
+                ["agy", "remote-control", "status"],
+                ["agy", "remote-control", "stop"],
+                ["agy", "remote-control", "start", "--name", "workbox"],
+            ],
+        )
+
+    def test_choose_rotation_target_ranking_and_tiebreak(self) -> None:
+        now_dt = agy_accounts.parse_iso_dt("2026-12-24T06:00:00Z")
+        assert now_dt is not None
+        now_ms_val = int(now_dt.timestamp() * 1000)
+
+        def q(five, week):
+            return {
+                "fetchedAtMs": now_ms_val,
+                "fiveHourRemaining": five,
+                "fiveHourResetsAt": "2026-12-24T11:00:00+00:00",
+                "weeklyRemaining": week,
+                "weeklyResetsAt": "2026-12-31T06:00:00+00:00",
+            }
+
+        state = {
+            "version": 1,
+            "accounts": [
+                {"email": "a@example.com", "label": "A", "tier": "Pro", "addedAtMs": 1, "lastUsedAtMs": 1, "quota": q(0, 50)},
+                {"email": "b@example.com", "label": "B", "tier": "Pro", "addedAtMs": 2, "lastUsedAtMs": 0, "quota": q(0, 90)},  # 0% 5h -> skip
+                {"email": "c@example.com", "label": "C", "tier": "Pro", "addedAtMs": 3, "lastUsedAtMs": 0, "quota": q(40, 80)},  # min=40
+                {"email": "d@example.com", "label": "D", "tier": "Pro", "addedAtMs": 4, "lastUsedAtMs": 0, "quota": None},       # unknown
+                {"email": "e@example.com", "label": "E", "tier": "Pro", "addedAtMs": 5, "lastUsedAtMs": 0, "quota": q(70, 55)},  # min=55
+                {"email": "f@example.com", "label": "F", "tier": "Pro", "addedAtMs": 6, "lastUsedAtMs": 0, "quota": q(55, 90)},  # min=55 (later in RR)
+            ],
+        }
+        auto_state = agy_accounts.load_auto_switch_state()
+        self.assertEqual(agy_accounts.choose_rotation_target(state, "a@example.com", auto_state, now_ms_val, now_dt), "e@example.com")
+
+        # Mark e exhausted -> f wins (min 55 > c min 40).
+        auto_state["exhausted"]["e@example.com"] = {"reason": "log_exhausted", "markedAtMs": now_ms_val, "untilMs": now_ms_val + 60_000}
+        self.assertEqual(agy_accounts.choose_rotation_target(state, "a@example.com", auto_state, now_ms_val, now_dt), "f@example.com")
+
+        # Mark f and c exhausted -> falls back to unknown-quota d.
+        auto_state["exhausted"]["f@example.com"] = {"reason": "quota_zero", "markedAtMs": now_ms_val, "untilMs": now_ms_val + 60_000}
+        auto_state["exhausted"]["c@example.com"] = {"reason": "quota_zero", "markedAtMs": now_ms_val, "untilMs": now_ms_val + 60_000}
+        self.assertEqual(agy_accounts.choose_rotation_target(state, "a@example.com", auto_state, now_ms_val, now_dt), "d@example.com")
+
+        # Mark d exhausted -> all exhausted ("").
+        auto_state["exhausted"]["d@example.com"] = {"reason": "log_exhausted", "markedAtMs": now_ms_val, "untilMs": now_ms_val + 60_000}
+        self.assertEqual(agy_accounts.choose_rotation_target(state, "a@example.com", auto_state, now_ms_val, now_dt), "")
+
+    def test_auto_check_quota_zero_log_cooldown_and_all_exhausted(self) -> None:
+        cred_a = make_cred("alice@example.com", "PRO", "tok-a")
+        cred_b = make_cred("bob@example.com", "ULTRA", "tok-b")
+        self.keyring.store("active", {"service": "gemini", "username": "antigravity"}, cred_a)
+        self.keyring.store("b", {"service": "han.agy-accounts", "account": "bob@example.com"}, cred_b)
+
+        log_dir = self.root / "log"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "cli-auto.log"
+        log_file.write_text("I1224 10:00:00.000000 100 main.go:1] started\n", encoding="utf-8")
+        fake_sessions = [{
+            "pid": 777,
+            "cwd": str(self.root),
+            "conversationId": "conv-auto-1234",
+            "logPath": str(log_file),
+            "remoteControl": True,
+            "resumeArgv": ["agy", "--remote-control", "--conversation", "conv-auto-1234"],
+        }]
+        self._discover_patch.stop()
+        self.patches.remove(self._discover_patch)
+        disc_patch = mock.patch.object(agy_accounts, "discover_interactive_agy_sessions", return_value=fake_sessions)
+        disc_patch.start()
+        self.addCleanup(disc_patch.stop)
+
+        zero_quota = {
+            "fetchedAtMs": agy_accounts.now_ms(),
+            "fiveHourRemaining": 0,
+            "fiveHourResetsAt": "2099-01-01T05:00:00+00:00",
+            "weeklyRemaining": 80,
+            "weeklyResetsAt": "2099-01-08T00:00:00+00:00",
+        }
+        good_quota = {
+            "fetchedAtMs": agy_accounts.now_ms(),
+            "fiveHourRemaining": 85,
+            "fiveHourResetsAt": "2099-01-01T05:00:00+00:00",
+            "weeklyRemaining": 90,
+            "weeklyResetsAt": "2099-01-08T00:00:00+00:00",
+        }
+        agy_accounts.save_state({
+            "version": 1,
+            "accounts": [
+                {"email": "alice@example.com", "label": "Alice", "tier": "Pro", "addedAtMs": 1, "lastUsedAtMs": 1, "quota": zero_quota},
+                {"email": "bob@example.com", "label": "Bob", "tier": "Ultra", "addedAtMs": 2, "lastUsedAtMs": 0, "quota": good_quota},
+            ],
+        })
+
+        # 1. Quota 0% triggers auto-switch to Bob, defers worker, syncs daemon, advances watermark.
+        with mock.patch.object(agy_accounts, "sync_remote_control_daemon", return_value=True) as rc_mock, \
+             mock.patch.object(agy_accounts, "send_notification") as notify_mock:
+            code, out = self._run_cmd(["auto-check", "--notify", "--auto-resume", "--defer-worker", "--sync-rc"])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["autoSwitched"])
+        self.assertEqual(out["switchReason"], "quota_zero")
+        self.assertEqual(out["switchedFrom"], "alice@example.com")
+        self.assertEqual(out["activeEmail"], "bob@example.com")
+        self.assertTrue(out["pendingRestart"])
+        self.assertFalse(out["allExhausted"])
+        rc_mock.assert_called_once()
+        notify_mock.assert_called_once()
+        self.assertEqual(self.keyring.lookup({"service": "gemini", "username": "antigravity"}), cred_b)
+        self.assertTrue(agy_accounts.pending_restart_file().is_file())
+        auto_state = agy_accounts.load_auto_switch_state()
+        self.assertEqual(auto_state["logWatermarks"][str(log_file)]["offset"], log_file.stat().st_size)
+
+        # 2. Log exhaustion on Bob during cooldown does NOT switch.
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write("E1224 10:05:00.000000 100 client.go:1] RESOURCE_EXHAUSTED: rate limit\n")
+        code, out = self._run_cmd(["auto-check", "--notify"])
+        self.assertEqual(code, 0)
+        self.assertFalse(out["autoSwitched"])
+        self.assertEqual(out["switchReason"], "cooldown")
+        self.assertEqual(out["activeEmail"], "bob@example.com")
+
+        # 3. After cooldown expires, with Alice still exhausted -> all_exhausted notifies once.
+        auto_state = agy_accounts.load_auto_switch_state()
+        auto_state["lastAutoSwitchAtMs"] = 1
+        auto_state["lastExhaustedNotifyAtMs"] = 0
+        agy_accounts.save_auto_switch_state(auto_state)
+
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write("E1224 10:06:00.000000 100 client.go:1] quota exceeded\n")
+        with mock.patch.object(agy_accounts, "send_notification") as notify_mock:
+            code, out = self._run_cmd(["auto-check", "--notify"])
+        self.assertEqual(code, 0)
+        self.assertFalse(out["autoSwitched"])
+        self.assertTrue(out["allExhausted"])
+        self.assertEqual(out["switchReason"], "all_exhausted")
+        self.assertEqual(notify_mock.call_count, 1)
+
+        # Repeat immediately -> notification cooldown suppresses duplicate toast.
+        with mock.patch.object(agy_accounts, "send_notification") as notify_mock2:
+            code, out = self._run_cmd(["auto-check", "--notify"])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["allExhausted"])
+        self.assertEqual(notify_mock2.call_count, 0)
+
+        # 4. Log exhaustion switches when an eligible target exists and cooldown elapsed.
+        state = agy_accounts.load_state()
+        state["accounts"][0]["quota"] = good_quota
+        agy_accounts.save_state(state)
+        auto_state = agy_accounts.load_auto_switch_state()
+        auto_state["exhausted"].pop("alice@example.com", None)
+        auto_state["lastAutoSwitchAtMs"] = 1
+        agy_accounts.save_auto_switch_state(auto_state)
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write("E1224 10:09:00.000000 100 client.go:1] HTTP 429 Too Many Requests\n")
+        code, out = self._run_cmd(["auto-check", "--no-auto-resume", "--no-sync-rc"])
+        self.assertEqual(code, 0)
+        self.assertTrue(out["autoSwitched"])
+        self.assertEqual(out["switchReason"], "log_exhausted")
+        self.assertEqual(out["activeEmail"], "alice@example.com")
 
 
 if __name__ == "__main__":

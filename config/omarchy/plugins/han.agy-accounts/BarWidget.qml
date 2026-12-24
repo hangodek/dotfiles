@@ -23,6 +23,7 @@ BarWidget {
   property bool keyringAvailable: true
   property bool busy: false
   property bool refreshingQuota: false
+  property bool activeJobSilent: false
   property string statusBanner: ""
   property string errorBanner: ""
   property string editingEmail: ""
@@ -36,6 +37,8 @@ BarWidget {
 
   readonly property bool showLabel: setting("showLabel", false) === true
   readonly property bool autoResumeSessions: setting("autoResumeSessions", true) === true
+  readonly property bool autoSwitch: setting("autoSwitch", false) === true
+  readonly property bool syncRemoteControl: setting("syncRemoteControl", true) === true
   readonly property string helperPath: decodeURIComponent(String(Qt.resolvedUrl("agy_accounts.py")).replace(/^file:\/\//, ""))
   readonly property string stateFilePath: {
     var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
@@ -121,23 +124,45 @@ BarWidget {
     return Model.neutralizeMarkup(head + " — " + strings.t("widget.tooltipHint"))
   }
 
-  function runHelper(argv, bannerText, isRefresh) {
+  function runHelper(argv, bannerText, isRefresh, silent) {
+    var isSilent = !!silent
     if (helperProc.running) {
+      if (isSilent) return
       // Explicit actions all wait their turn; only the newest status refresh is kept, after them.
       var isStatus = argv[0] === "status"
       var actions = root.helperQueue.filter(function(job) { return job.argv[0] !== "status" })
       var statuses = root.helperQueue.filter(function(job) { return job.argv[0] === "status" })
-      var job = { argv: argv, banner: bannerText || "", isRefresh: !!isRefresh }
+      var job = { argv: argv, banner: bannerText || "", isRefresh: !!isRefresh, silent: false }
       root.helperQueue = isStatus ? actions.concat([job]) : actions.concat([job], statuses)
       return
     }
-    root.busy = true
-    root.refreshingQuota = !!isRefresh
-    root.errorBanner = ""
-    root.statusBanner = bannerText || ""
+    root.activeJobSilent = isSilent
+    if (!isSilent) {
+      root.busy = true
+      root.refreshingQuota = !!isRefresh
+      root.errorBanner = ""
+      root.statusBanner = bannerText || ""
+    }
     helperProc.stdoutBuffer = ""
     helperProc.command = ["python3", "-S", root.helperPath].concat(argv)
     helperProc.running = true
+  }
+
+  function autoCheckArgs(refreshActive) {
+    var argv = ["auto-check", "--notify"]
+    if (refreshActive) argv.push("--refresh-active")
+    if (root.autoResumeSessions) {
+      argv.push("--auto-resume", "--defer-worker")
+    } else {
+      argv.push("--no-auto-resume")
+    }
+    argv.push(root.syncRemoteControl ? "--sync-rc" : "--no-sync-rc")
+    return argv
+  }
+
+  function runAutoCheck(refreshActive) {
+    if (helperProc.running || root.busy) return
+    runHelper(autoCheckArgs(refreshActive), "", false, true)
   }
 
   function runStatus(refreshQuota, withSessions) {
@@ -169,6 +194,7 @@ BarWidget {
     } else {
       argv.push("--no-auto-resume")
     }
+    argv.push(root.syncRemoteControl ? "--sync-rc" : "--no-sync-rc")
     var msg = target === "next" ? "" : strings.t("panel.switchingStatus").arg(label)
     confirmRemoveEmail = ""
     editingEmail = ""
@@ -222,12 +248,14 @@ BarWidget {
     Util.execArgv(argv)
   }
 
-  function applyResponse(rawText) {
+  function applyResponse(rawText, silent) {
     var data = Model.normalizePayload(rawText)
     root.keyringAvailable = data.keyringAvailable
-    root.activeEmail = data.activeEmail
-    root.runningSessionCount = data.runningSessionCount
-    root.accountList = data.accounts
+    if (!(silent && !data.autoSwitched && (root.editingEmail !== "" || root.confirmRemoveEmail !== ""))) {
+      root.activeEmail = data.activeEmail
+      root.runningSessionCount = data.runningSessionCount
+      root.accountList = data.accounts
+    }
     root.loadedOnce = true
     root.nowMs = Date.now()
 
@@ -235,8 +263,12 @@ BarWidget {
       root.errorBanner = strings.t("panel.keyringUnavailable")
     } else if (!data.ok && data.error !== "") {
       root.errorBanner = data.error
-    } else {
+    } else if (!silent) {
       root.errorBanner = ""
+    }
+
+    if (data.autoSwitched) {
+      postSwitchRefreshTimer.restart()
     }
 
     if (data.pendingRestart) {
@@ -254,19 +286,23 @@ BarWidget {
       }
     }
     onExited: function(exitCode) {
-      root.busy = false
-      root.refreshingQuota = false
-      root.statusBanner = ""
+      var wasSilent = root.activeJobSilent
+      root.activeJobSilent = false
+      if (!wasSilent) {
+        root.busy = false
+        root.refreshingQuota = false
+        root.statusBanner = ""
+      }
       root.lastHelperExitMs = Date.now()
       if (helperProc.stdoutBuffer.trim() !== "") {
-        root.applyResponse(helperProc.stdoutBuffer)
+        root.applyResponse(helperProc.stdoutBuffer, wasSilent)
       } else if (exitCode !== 0 && root.errorBanner === "") {
         root.errorBanner = strings.t("panel.keyringUnavailable")
       }
       if (root.helperQueue.length > 0) {
         var next = root.helperQueue[0]
         root.helperQueue = root.helperQueue.slice(1)
-        root.runHelper(next.argv, next.banner, next.isRefresh)
+        root.runHelper(next.argv, next.banner, next.isRefresh, next.silent)
       }
     }
   }
@@ -287,6 +323,22 @@ BarWidget {
     interval: 6000
     repeat: false
     onTriggered: root.runStatus(false, root.popupOpen)
+  }
+
+  Timer {
+    id: autoSwitchLogTimer
+    interval: 15000
+    repeat: true
+    running: root.autoSwitch && root.loadedOnce && root.keyringAvailable && root.previewLabel === "" && root.accountList.length >= 2
+    onTriggered: root.runAutoCheck(false)
+  }
+
+  Timer {
+    id: autoSwitchQuotaTimer
+    interval: 120000
+    repeat: true
+    running: root.autoSwitch && root.loadedOnce && root.keyringAvailable && root.previewLabel === "" && root.accountList.length >= 2
+    onTriggered: root.runAutoCheck(true)
   }
 
   ShellIpc {
@@ -755,6 +807,62 @@ BarWidget {
           foreground: Commons.Color.popups.text
           trackHeight: Style.space(16)
           onToggled: root.toggleSetting("autoResumeSessions", !root.autoResumeSessions)
+        }
+      }
+
+      RowLayout {
+        visible: root.accountList.length > 0
+        width: parent.width
+        spacing: Style.space(8)
+
+        Column {
+          Layout.fillWidth: true
+          spacing: Style.space(1)
+
+          PlainText {
+            width: parent.width
+            text: strings.t("panel.autoSwitchLabel")
+            color: Commons.Color.popups.text
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+
+          PlainText {
+            visible: root.autoSwitch
+            width: parent.width
+            text: strings.t("panel.autoSwitchHint")
+            color: Qt.darker(Commons.Color.popups.text, 1.45)
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+        }
+
+        ToggleSwitch {
+          checked: root.autoSwitch
+          foreground: Commons.Color.popups.text
+          trackHeight: Style.space(16)
+          onToggled: root.toggleSetting("autoSwitch", !root.autoSwitch)
+        }
+      }
+
+      RowLayout {
+        visible: root.accountList.length > 0
+        width: parent.width
+        spacing: Style.space(8)
+
+        PlainText {
+          Layout.fillWidth: true
+          text: strings.t("panel.syncRemoteControlLabel")
+          color: Commons.Color.popups.text
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
+
+        ToggleSwitch {
+          checked: root.syncRemoteControl
+          foreground: Commons.Color.popups.text
+          trackHeight: Style.space(16)
+          onToggled: root.toggleSetting("syncRemoteControl", !root.syncRemoteControl)
         }
       }
     }

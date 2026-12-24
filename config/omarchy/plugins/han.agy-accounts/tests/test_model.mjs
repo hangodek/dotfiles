@@ -28,12 +28,30 @@ const hugeAccounts = Array.from({ length: 80 }, (_, idx) => ({
   fiveHourRemaining: 140,
   weeklyRemaining: -20,
 }));
-const normalized = context.normalizePayload(JSON.stringify({ ok: true, activeEmail: "user0@example.com", accounts: hugeAccounts }));
+const normalized = context.normalizePayload(JSON.stringify({
+  ok: true,
+  activeEmail: "user0@example.com",
+  autoSwitched: true,
+  switchReason: "R".repeat(80),
+  switchedFrom: "a".repeat(300) + "@example.com",
+  allExhausted: false,
+  accounts: hugeAccounts,
+}));
 assert.equal(normalized.accounts.length, 50);
 assert.equal(normalized.accounts[0].label.length, 40);
 assert.equal(normalized.accounts[0].tier.length, 24);
 assert.equal(normalized.accounts[0].fiveHourRemaining, 100);
 assert.equal(normalized.accounts[0].weeklyRemaining, 0);
+assert.equal(normalized.autoSwitched, true);
+assert.equal(normalized.switchReason.length, 32);
+assert.equal(normalized.switchedFrom.length, 254);
+assert.equal(normalized.allExhausted, false);
+
+const badPayload = context.normalizePayload("{not-json");
+assert.equal(badPayload.autoSwitched, false);
+assert.equal(badPayload.switchReason, "");
+assert.equal(badPayload.switchedFrom, "");
+assert.equal(badPayload.allExhausted, false);
 
 // 3. Verify BarWidget.qml has no raw Text elements without PlainText (via local PlainText component)
 // and neutralizes dynamic tooltipText sinks.

@@ -39,5 +39,8 @@
   "panel.autoResumeHint": {
     "one": "%1 open session will resume",
     "other": "%1 open sessions will resume"
-  }
+  },
+  "panel.autoSwitchLabel": "Auto-switch at 0% quota",
+  "panel.autoSwitchHint": "Rotates on 0% quota or limit error",
+  "panel.syncRemoteControlLabel": "Sync Remote Control"
 }
